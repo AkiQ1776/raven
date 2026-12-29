@@ -386,6 +386,18 @@ class Choices(Base):
         self.assertNotEqual(P.same_login_key('user@work.example'), P.same_login_key('user'))
 
 
+    def test_logins_are_found_by_name_and_kept_per_manager(self):
+        tabs = [Tab('ann@proton.me', {'op_item': 'abc'}), Tab('Work mail', {}),
+                Tab('bob@proton.me', {})]
+        P.match_logins(tabs, P.ALL['bw'], [
+            {'id': 'b1', 'name': 'ann@proton.me', 'user': 'ann@proton.me', 'updated': '1'},
+            {'id': 'b2', 'name': 'bob', 'user': 'bob', 'updated': '1'}])
+        self.assertEqual([P.saved_login(t.info) for t in tabs], [('op', 'abc'), None, ('bw', 'b2')])
+        P.switch_login(tabs[0].info, 'bw')
+        self.assertEqual(P.login_in(tabs[0].info, 'op'), 'abc')
+        self.assertIsNone(P.login_in(tabs[0].info, 'bw'))
+
+
 class Tab:
     """Enough of an account for 'Log in to all', with a pretend page."""
 

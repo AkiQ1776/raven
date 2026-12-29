@@ -89,8 +89,11 @@ def _js(view, script, done):
     view.evaluate_javascript(script, -1, None, None, None, finish)
 
 
-def fill(app, account, anchor, pick=False):
-    """Entry point for the toolbar button. pick=True always shows the login chooser."""
+def fill(app, account, anchor, pick=False, chosen=None):
+    """Fill the sign-in step on the page. pick=True always shows the login chooser.
+
+    chosen: the manager picked in the key button's list; this tab uses it from then on.
+    """
     view = account.view
     hosts = account.service['app_hosts']
     if not on_service_page(view.get_uri(), hosts):
@@ -105,6 +108,15 @@ def fill(app, account, anchor, pick=False):
         if not P.installed():
             app.open_setup()
             return
+        if chosen is not None:
+            item_id = P.login_in(account.info, chosen.key)
+            if item_id and not pick:
+                P.switch_login(account.info, chosen.key)
+                app.persist()
+                fetch(chosen, item_id, need)
+            else:
+                choose(chosen, need)
+            return
         saved = P.saved_login(account.info)
         if saved and not pick:
             manager = P.ALL[saved[0]]
@@ -112,14 +124,15 @@ def fill(app, account, anchor, pick=False):
                 fetch(manager, saved[1], need)
             else:
                 _toast(f'Raven: {manager.name} is not installed',
-                       "This tab's login is saved there. Right-click the key to pick another.")
+                       "This tab's login is saved there. Click the key to pick another.")
             return
         first = P.ALL[saved[0]] if saved and P.ALL[saved[0]].available() else None
         choose(first or P.default(app.settings), need)
 
     def choose(manager, need):
         def listed(items, problem):
-            others = [p for p in P.installed() if p is not manager]
+            # The key button's list already offered the other managers.
+            others = [] if chosen else [p for p in P.installed() if p is not manager]
             if problem:
                 _toast(f'{manager.name}: could not list logins', problem.text)
                 if problem.kind == 'signed_out' and manager.key in ('bw', 'pass'):
@@ -130,9 +143,12 @@ def fill(app, account, anchor, pick=False):
                 items = P.newest_per_name(items)
                 if not items:
                     _toast(f"{manager.name}: no saved login for {account.service['name']}")
-            if len(items) == 1 and not pick:
-                remember(manager, items[0])
-                fetch(manager, items[0]['id'], need)
+            own = [i for i in items
+                   if P.same_login_key(i['name']) == P.same_login_key(account.info['label'])]
+            if (len(items) == 1 or len(own) == 1) and not pick:
+                item = (own or items)[0]
+                remember(manager, item)
+                fetch(manager, item['id'], need)
                 return
             if not items and not others:
                 return
@@ -166,6 +182,7 @@ def fill(app, account, anchor, pick=False):
         manager.list_logins(account.service['hosts'], listed)
 
     def remember(manager, item):
+        P.switch_login(account.info, manager.key)
         P.remember_login(account.info, manager.key, item['id'])
         # Tabs still named after the service get the login's address as their name.
         if account.info['label'] in (account.service['name'], 'Proton', 'Gmail') and item['name']:

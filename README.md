@@ -49,14 +49,14 @@ or `https://accounts.google.com`). Logins without a matching address are not sho
 1. Get the tool: [1Password CLI](https://www.1password.dev/cli/get-started).
 2. In the 1Password app, sign in and turn on **Settings → Developer → Integrate with 1Password
    CLI**.
-3. Press the key button. The 1Password app asks you to unlock.
+3. Click **Fill in** and choose it. The 1Password app asks you to unlock.
 
 **Bitwarden**, with the official `bw`
 
 1. Get the tool: [Bitwarden CLI](https://bitwarden.com/help/cli/).
 2. In Raven, pick **Bitwarden**, or **Bitwarden on my own server** for a self-hosted Bitwarden or
    Vaultwarden (https only). A terminal window opens for the sign-in.
-3. Press the key button. Raven asks for your master password in its own box.
+3. Click **Fill in** and choose it. Raven asks for your master password in its own box.
 
 This sign-in is Raven's own, apart from any `bw login` you did in a terminal.
 
@@ -70,7 +70,7 @@ need Bitwarden Premium.
 1. Install `rbw`.
 2. Run `rbw config set email you@example.com`, then `rbw login` (see its README if Bitwarden's
    server asks you to run `rbw register` first). Run `rbw sync` after you change logins.
-3. Press the key button. `rbw` asks with its own password window (pinentry).
+3. Click **Fill in** and choose it. `rbw` asks with its own password window (pinentry).
 
 Raven never sees your master password. `rbw`'s own settings decide when it locks.
 
@@ -79,14 +79,14 @@ Raven never sees your master password. `rbw`'s own settings decide when it locks
 1. You need a paid Proton Pass plan; Proton does not allow its CLI on Proton Free.
    Get the tool: [Proton Pass CLI](https://github.com/protonpass/pass-cli).
 2. In Raven, pick **Proton Pass** and sign in in your browser.
-3. Press the key button.
+3. Click **Fill in** and choose it.
 
 Raven does not ask for any Proton password. If you set a session lock, run
 `pass-cli session unlock` in a terminal. To find web addresses, Raven has to read the full list
 of logins in your vaults, passwords included; it drops the passwords at once. Proton counts
 those logins as read. Logins shared with you one at a time, outside a vault, are not found.
 
-**More than one?** Right-click the key button to pick a login from any of them. Raven asks
+**More than one?** Click **Fill in** and choose one. Raven asks
 which one to use when it first starts; change it under **⋮ → Password manager**. It is saved in `~/.config/raven/settings.json` as
 `password_manager` (`op`, `bw`, `rbw` or `pass`). `bw_lock_minutes` sets the idle time for `bw`.
 
@@ -97,9 +97,10 @@ Open Raven from the app menu. Sign in to each account as you would in a browser.
 | Button | What it does |
 |---|---|
 | **Proton Mail ▾** / **Gmail ▾** | List that service's accounts. Click to open, drag to reorder, right-click for options. |
+| **←** / **→** | Go back and forward in the current account, like mouse buttons 4 and 5. |
 | **Mail** / **Calendar** | Switch the current account between mail and calendar. |
-| Key (Ctrl+Shift+L) | Fill the current sign-in step from your password manager. Right-click to choose another login. |
-| People | Sign in to every signed-out account that has a saved login chosen. |
+| **Fill in ▾** | Choose a password manager to fill in the sign-in on the page. Ctrl+Shift+L uses this account's last one straight away. |
+| **Sign in to all ▾** | Choose a password manager and sign in to every signed-out account from it. |
 | **+** | Add an account, or one for every login saved in a password manager. |
 | **⋮** | Rename, move, keep awake, remove, quit. |
 
@@ -107,6 +108,9 @@ Open Raven from the app menu. Sign in to each account as you would in a browser.
   (Ctrl+Q) or the tray icon.
 - **Awake** accounts always run, so they can notify you. Each one uses a few hundred MB of memory.
   **Sleeping** accounts (💤) load only when you open them.
+- Click the tray icon for your accounts. On KDE, drag them to reorder and right-click one to snooze
+  or wake it. On other desktops each account has a small submenu for that. An account you are
+  reading falls asleep 10 minutes after you leave it.
 - Mute the sound from the tray menu.
 - On KDE and similar Wayland desktops, popups appear at the top-left. On KDE you can pick the
   screen: put `{"toast_monitor": "DP-1"}` (your screen's name) in `~/.config/raven/settings.json`.

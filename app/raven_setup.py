@@ -33,6 +33,7 @@ class SetupPage(Gtk.ScrolledWindow):
         super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.app = app
         self.run = 0          # raised on every page change, so late answers are dropped
+        self.picked = None    # the choice being set up
         self.stop = None      # cancels a sign-in that is under way
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=32,
                            halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
@@ -98,13 +99,13 @@ class SetupPage(Gtk.ScrolledWindow):
                   'Raven can fill in your Proton and Gmail sign-ins from it.')
         current = self.app.settings.get('password_manager')
         for choice, key, title, about in CHOICES:
-            own = self.app.settings.get('bw_server') not in (None, *(s for s, _ in CLOUD))
-            used = key == current and (key != 'bw' or own == (choice == 'bw_own'))
+            used = key == current and (
+                key != 'bw' or self.app.settings.get('connected', {}).get('bw') == choice)
             self.choice(title, about, P.ALL[key], used,
                         lambda c=choice: self.open(c))
         if P.ALL['rbw'].available():
             self.choice('Bitwarden, using rbw', 'The rbw tool you already have', P.ALL['rbw'],
-                        current == 'rbw', lambda: self.connect_to(P.ALL['rbw']))
+                        current == 'rbw', lambda: self.open('rbw'))
         done = bool(current or self.app.settings.get('setup_done'))
         later = Gtk.Button(label='Back to my mail' if done else "Skip, I'll type them myself",
                            relief=Gtk.ReliefStyle.NONE, halign=Gtk.Align.START, margin_top=4)
@@ -131,6 +132,7 @@ class SetupPage(Gtk.ScrolledWindow):
 
     def open(self, choice):
         """Go straight to one choice: 'op', 'pass', 'bw' or 'bw_own'."""
+        self.picked = choice
         manager = P.ALL['bw' if choice == 'bw_own' else choice]
         if not manager.available():
             self.missing(choice, manager)
@@ -172,12 +174,12 @@ class SetupPage(Gtk.ScrolledWindow):
         self.buttons(('Try again', again), ('Back', self.start))
 
     def connected(self, manager, count):
-        self.app.use_manager(manager.key)
+        self.app.use_manager(manager.key, self.picked)
         found = ('It has no saved Proton or Google logins yet. Add one there, with its web '
                  'address, and Raven will find it.' if not count else
                  f"Raven found {count} Proton or Google login{'' if count == 1 else 's'}.")
         self.page(f'{manager.name} is connected', found,
-                  'On a sign-in page, press the key button at the top to fill it in.')
+                  'On a sign-in page, click Fill in at the top and choose it.')
         self.buttons(('Go to my mail', self.app.close_setup), ('Choose another', self.start))
 
     # --- Bitwarden ----------------------------------------------------------------------
@@ -250,7 +252,6 @@ class SetupPage(Gtk.ScrolledWindow):
                 self.bitwarden_server(choice, server, problem.text)
                 return
             self.in_terminal(bw, lambda: self.bitwarden_sign_in(choice, server))
-        self.app.settings['bw_server'] = server  # saved with the line below
         self.app.own_login('bw')
         bw.use_server(server, ready)
 

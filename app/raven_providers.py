@@ -779,6 +779,23 @@ def switch_login(info, key):
         remember_login(info, key, others.pop(key))
 
 
+def login_in(info, key):
+    """The item this tab uses in one manager, also when it now fills from another."""
+    saved = saved_login(info)
+    if saved and saved[0] == key:
+        return saved[1]
+    return info.get('other_logins', {}).get(key)
+
+
+def match_logins(accounts, manager, items):
+    """Give each tab without a pick the saved login that has the tab's own name."""
+    by_name = {same_login_key(i['name']): i['id'] for i in newest_per_name(items)}
+    for account in accounts:
+        found = by_name.get(same_login_key(account.info['label']))
+        if found and not saved_login(account.info):
+            remember_login(account.info, manager.key, found)
+
+
 def same_login_key(name):
     """'User@proton.me' and 'user' count as the same login; 'user@work.example' does not."""
     name = (name or '').strip().lower()

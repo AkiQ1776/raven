@@ -30,6 +30,7 @@ from raven_rules import (find_code, free_path, safe_name, stays_inside, unread_f
 import raven_loginall  # noqa: E402
 import raven_setup  # noqa: E402
 import raven_toast  # noqa: E402
+import raven_tray  # noqa: E402
 
 SETTINGS = Path(GLib.get_user_config_dir()) / 'raven' / 'settings.json'
 
@@ -240,6 +241,11 @@ class Account:
         if self.cal_view is not None:
             self.cal_view.set_visible(mode == 'calendar')
         self.view.set_visible(mode == 'mail')
+        self.app.sync_nav()
+
+    @property
+    def shown_view(self):
+        return self.cal_view if self.mode == 'calendar' else self.view
 
     def schedule_sleep(self, minutes=10):
         if self.awake or not self.loaded or self.sleep_timer:
@@ -272,6 +278,7 @@ class Account:
         view.connect('decide-policy', self.on_policy)
         view.connect('button-press-event', self.on_mouse_button)
         view.connect('create', self.on_create)
+        view.get_back_forward_list().connect('changed', lambda *_: self.app.sync_nav())
         view.connect('permission-request', self.on_permission)
         view.connect('context-menu', self.on_context_menu)
         view.connect('show-notification', self.on_notification)
@@ -442,7 +449,7 @@ class Account:
             path.chmod(0o600)  # no execute bit
         except OSError:
             pass
-        self.app.toaster.show('Attachment quarantined', path.name, self.info['label'],
+        self.app.toaster.show('Attachment saved', path.name, self.info['label'],
                               lambda: self.app.open_quarantine(), ICON)
 
 
@@ -458,6 +465,7 @@ class Raven(Gtk.Application):
         self.badge_dir = CACHE / 'badges-raven'
         self.services = SERVICES
         self.setup = None
+        self.panel = None  # Raven's own tray panel, on desktops that allow one
         for key in ('bw', 'pass'):
             if self.settings.get(key + '_own'):
                 self.own_login(key)
@@ -493,6 +501,18 @@ class Raven(Gtk.Application):
         self.notebook.connect('switch-page', self.on_switch)
 
         header = Gtk.HeaderBar(show_close_button=True)
+        nav = Gtk.Box()
+        nav.get_style_context().add_class('linked')
+        self.nav_btns = []
+        for icon, tip, forward in (('go-previous-symbolic', 'Back (mouse button 4)', False),
+                                   ('go-next-symbolic', 'Forward (mouse button 5)', True)):
+            b = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.MENU)
+            b.set_tooltip_text(tip)
+            b.set_sensitive(False)
+            b.connect('clicked', lambda _b, f=forward: self.navigate(f))
+            nav.pack_start(b, False, False, 0)
+            self.nav_btns.append(b)
+        header.pack_start(nav)
         self.service_btns = {}
         for key, svc in SERVICES.items():
             btn = Gtk.Button(label=svc['name'])
@@ -524,12 +544,15 @@ class Raven(Gtk.Application):
                 b, raven_fill.Gdk_gravity('SOUTH_EAST'), raven_fill.Gdk_gravity('NORTH_EAST'),
                 None)))
 
-        key_btn = Gtk.Button.new_from_icon_name('dialog-password-symbolic', Gtk.IconSize.MENU)
-        key_btn.connect('clicked', lambda b: self.fill_login(b))
-        key_btn.connect('button-press-event',
-                        lambda b, e: e.button == 3 and (self.fill_login(b, pick=True) or True))
-        login_all_btn = Gtk.Button.new_from_icon_name('system-users-symbolic', Gtk.IconSize.BUTTON)
-        login_all_btn.connect('clicked', lambda *_: self.login_all())
+        def list_button(words, action):  # words and a small arrow: it opens a list
+            button, box = Gtk.Button(), Gtk.Box(spacing=4)
+            box.add(Gtk.Label(label=words))
+            box.add(Gtk.Image.new_from_icon_name('pan-down-symbolic', Gtk.IconSize.MENU))
+            button.add(box)
+            button.connect('clicked', action)
+            return button
+        key_btn = list_button('Fill in', self.fill_menu)
+        login_all_btn = list_button('Sign in to all', self.login_all_menu)
         self.login_all_btn = login_all_btn
         self.login_run = None
         header.pack_end(more_btn)
@@ -551,7 +574,7 @@ class Raven(Gtk.Application):
         self.stack = Gtk.Stack()  # the mail pages, or the password manager page over them
         self.stack.add_named(self.notebook, 'mail')
         self.window.add(self.stack)
-        self.header_tools = [*self.service_btns.values(), modes, key_btn, login_all_btn,
+        self.header_tools = [nav, *self.service_btns.values(), modes, key_btn, login_all_btn,
                              add_btn, more_btn]
 
         for info in load_accounts():
@@ -559,10 +582,14 @@ class Raven(Gtk.Application):
         self.header = header
         self.refresh_header()
 
-        self.indicator = AI.Indicator.new('raven', str(ICON),
-                                          AI.IndicatorCategory.COMMUNICATIONS)
-        self.indicator.set_status(AI.IndicatorStatus.ACTIVE)
-        self.indicator.set_title('Raven')
+        if raven_tray.panel_supported():
+            self.panel = raven_tray.TrayPanel(self, SERVICES, self.tray_actions())
+            self.indicator = raven_tray.TrayIcon(str(ICON), self.panel.toggle, self.show_window)
+        else:
+            self.indicator = AI.Indicator.new('raven', str(ICON),
+                                              AI.IndicatorCategory.COMMUNICATIONS)
+            self.indicator.set_status(AI.IndicatorStatus.ACTIVE)
+            self.indicator.set_title('Raven')
         self.build_tray_menu()
         self.window.show_all()
         if not (self.settings.get('setup_done') or self.settings.get('password_manager')
@@ -583,14 +610,92 @@ class Raven(Gtk.Application):
         return manager.name if manager else 'a password manager'
 
     def name_password_manager(self):
-        name = self.manager_name()
-        if providers.default(self.settings) is None:
-            self.key_btn.set_tooltip_text(providers.none_installed_text())
-        else:
-            self.key_btn.set_tooltip_text(
-                f'Fill login from {name} (Ctrl+Shift+L)\n'
-                'Right-click: pick a different login for this account')
-        self.login_all_btn.set_tooltip_text(f'Log in to all accounts from {name}')
+        self.key_btn.set_tooltip_text('Fill in this sign-in from your password manager')
+        self.login_all_btn.set_tooltip_text('Sign in to all your accounts')
+
+    # --- the lists under the key and people buttons ---
+
+    def manager_ready(self, choice, key):
+        """Connected before, so it can be used at once. Otherwise its set-up page comes first."""
+        if not providers.ALL[key].available():
+            return False
+        if key == 'bw' and self.settings.get('connected', {}).get('bw') != choice:
+            return False
+        return key in ('op', 'rbw') or key in self.settings.get('connected', {})
+
+    def manager_list(self, anchor, heading, current, use, more=()):
+        """A list of every password manager. use(manager) runs for one that is set up."""
+        menu = Gtk.Menu()
+
+        def add(words, action=None):
+            item = Gtk.MenuItem(label=words, sensitive=action is not None)
+            if action is not None:
+                item.connect('activate', lambda *_: action())
+            menu.append(item)
+        add(heading)
+        choices = [(c, k, title) for c, k, title, _about in raven_setup.CHOICES]
+        if providers.ALL['rbw'].available():
+            choices.append(('rbw', 'rbw', 'Bitwarden, using rbw'))
+        for choice, key, title in choices:
+            if self.manager_ready(choice, key):
+                add(('✓ ' if key == current else '') + title,
+                    lambda m=providers.ALL[key]: use(m))
+            else:
+                add(f'{title} (set up…)', lambda c=choice: self.open_setup(c))
+        if more:
+            menu.append(Gtk.SeparatorMenuItem())
+            for words, action in more:
+                add(words, action)
+        menu.show_all()
+        self.manager_menu = menu  # keep a reference while it is open
+        menu.popup_at_widget(anchor, raven_fill.Gdk_gravity('SOUTH_EAST'),
+                             raven_fill.Gdk_gravity('NORTH_EAST'), None)
+
+    def current_manager(self, account=None):
+        saved = account and providers.saved_login(account.info)
+        manager = providers.default(self.settings)
+        return saved[0] if saved else manager and manager.key
+
+    def fill_menu(self, button):
+        if self.current is None:
+            return
+        self.manager_list(
+            button, 'Fill in this sign-in from:', self.current_manager(self.current),
+            lambda m: self.fill_login(button, chosen=m),
+            (('Use a different saved login…', lambda: self.fill_login(button, pick=True)),))
+
+    def login_all_menu(self, button):
+        if self.login_run is not None:
+            self.login_all()  # stops it
+            return
+        self.manager_list(button, 'Sign in to all accounts from:', self.current_manager(),
+                          self.login_all_from)
+
+    def login_all_from(self, manager):
+        """Use one manager for every account, find their logins in it by name, then sign in."""
+        waiting = list(SERVICES)
+
+        def next_service():
+            if not waiting:
+                self.persist()
+                self.login_all()
+                return
+            key = waiting.pop(0)
+            manager.list_logins(SERVICES[key]['hosts'],
+                                lambda items, problem: listed(key, items, problem))
+
+        def listed(key, items, problem):
+            if problem:
+                raven_fill._toast(f'{manager.name}: could not list logins', problem.text)
+                if problem.kind == 'signed_out' and manager.key in ('bw', 'pass'):
+                    self.open_setup(manager.key)
+                return
+            if len(waiting) == len(SERVICES) - 1:  # it answered, so switch to it
+                self.use_manager(manager.key)
+            providers.match_logins([a for a in self.accounts if a.info['service'] == key],
+                                   manager, items)
+            next_service()
+        next_service()
 
     def set_password_manager(self, key):
         self.settings['password_manager'] = key
@@ -640,8 +745,10 @@ class Raven(Gtk.Application):
         self.settings[key + '_own'] = True
         save_settings(self.settings)
 
-    def use_manager(self, key):
+    def use_manager(self, key, choice=None):
         """Fill every tab from this manager from now on."""
+        if choice:
+            self.settings.setdefault('connected', {})[key] = choice
         for account in self.accounts:
             providers.switch_login(account.info, key)
         self.persist()
@@ -688,12 +795,13 @@ class Raven(Gtk.Application):
     def service_menu(self, button, key):
         pop = Gtk.Popover(relative_to=button, position=Gtk.PositionType.BOTTOM)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, border_width=6)
-        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        area = Gtk.EventBox()
-        area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
-                        | Gdk.EventMask.POINTER_MOTION_MASK)
-        area.add(lst)
-        box.pack_start(area, False, False, 0)
+
+        def options(row, event):
+            pop.popdown()
+            self.account_menu(row.account, lambda m: m.popup_at_pointer(event))
+        box.pack_start(raven_tray.AccountList(
+            self, key, lambda account: (pop.popdown(), self.show_window(account)), options),
+            False, False, 0)
         add = Gtk.ModelButton(text=f"Add {SERVICES[key]['name']} account")
         add.connect('clicked', lambda *_: (pop.popdown(), self.add_account(key)))
         box.pack_start(Gtk.Separator(), False, False, 2)
@@ -702,124 +810,51 @@ class Raven(Gtk.Application):
         hint.get_style_context().add_class('dim-label')
         box.pack_start(hint, False, False, 0)
         pop.add(box)
-        st = {'row': None, 'y': 0, 'dragging': False}
-
-        def fill():
-            for row in lst.get_children():
-                lst.remove(row)
-            for acc in [a for a in self.accounts if a.info['service'] == key]:
-                text = acc.info['label']
-                if acc.unread > 0:
-                    text += f'  ({acc.unread})'
-                if not acc.awake:
-                    text = '💤 ' + text
-                if acc is self.current:
-                    text = '✓ ' + text
-                row = Gtk.ListBoxRow()
-                row.account = acc
-                hb = Gtk.Box(spacing=8, border_width=4)
-                hb.pack_start(Gtk.Label(label='☰'), False, False, 0)
-                hb.pack_start(Gtk.Label(label=text, xalign=0), True, True, 0)
-                row.add(hb)
-                lst.add(row)
-            lst.show_all()
-
-        def on_press(_w, event):
-            row = lst.get_row_at_y(int(event.y))
-            if row is None:
-                return False
-            if event.button == 3:
-                pop.popdown()
-                self.account_menu(row.account, lambda m: m.popup_at_pointer(event))
-                return True
-            if event.button == 1:
-                st.update(row=row, y=event.y, dragging=False)
-                return True
-            return False
-
-        def on_motion(_w, event):
-            if st['row'] is None:
-                return False
-            if not st['dragging'] and abs(event.y - st['y']) > 6:
-                st['dragging'] = True
-                st['row'].set_opacity(0.5)
-            if st['dragging']:
-                lst.drag_unhighlight_row()
-                over = lst.get_row_at_y(int(event.y))
-                if over is not None and over is not st['row']:
-                    lst.drag_highlight_row(over)
-            return True
-
-        def on_release(_w, event):
-            row = st['row']
-            st['row'] = None
-            if row is None or event.button != 1:
-                return False
-            lst.drag_unhighlight_row()
-            if not st['dragging']:
-                pop.popdown()
-                self.show_window(row.account)
-                return True
-            row.set_opacity(1)
-            rows = lst.get_children()
-            over = lst.get_row_at_y(int(event.y))
-            if over is None:  # dropped above the first or below the last row
-                over = rows[0] if event.y < 0 else rows[-1]
-            if over is not row:
-                self.move_account(row.account, rows.index(over))
-                fill()
-            return True
-
-        area.connect('button-press-event', on_press)
-        area.connect('motion-notify-event', on_motion)
-        area.connect('button-release-event', on_release)
-        fill()
         pop.show_all()
         pop.popup()
 
-    def on_account_item_click(self, item, event, account):
-        if event.button != 3:
-            return False
-        item.get_parent().popdown()
-        self.account_menu(account, lambda m: m.popup_at_pointer(event))
-        return True
+    def tray_actions(self):
+        return (('Sign in to all accounts', self.login_all), ('Reload all pages', self.reload_pages),
+                ('Show a test notification', lambda: self.notify(None, 'Test from Raven',
+                                                          'This is how new mail looks')),
+                ('Open saved attachments', self.open_quarantine),
+                ('Restart Raven', self.restart), ('Quit', self.quit))
 
     def build_tray_menu(self):
+        if self.panel is not None:
+            self.panel.refresh()
+            return
         menu = Gtk.Menu()
-        show = Gtk.MenuItem(label='Open Raven')
-        show.connect('activate', lambda *_: self.show_window())
-        menu.append(show)
+
+        def add(where, words, action, usable=True):
+            item = Gtk.MenuItem(label=words, sensitive=usable)
+            item.connect('activate', lambda *_: action())
+            where.append(item)
+            return item
+        show = add(menu, 'Open Raven', self.show_window)
         menu.append(Gtk.SeparatorMenuItem())
         for acc in self.accounts:
-            item = Gtk.MenuItem(label=acc.info['label'])
-            item.connect('activate', lambda _i, a=acc: self.show_window(a))
+            same = [a for a in self.accounts if a.info['service'] == acc.info['service']]
+            at = same.index(acc)
+            sub = Gtk.Menu()
+            add(sub, 'Open', lambda a=acc: self.show_window(a))
+            if acc.awake:
+                add(sub, '💤 Snooze', lambda a=acc: self.snooze(a))
+            else:
+                add(sub, 'Wake up', lambda a=acc: self.toggle_awake(a, True))
+            add(sub, 'Move up', lambda a=acc, n=at: self.move_account(a, n - 1), at > 0)
+            add(sub, 'Move down', lambda a=acc, n=at: self.move_account(a, n + 1),
+                at < len(same) - 1)
+            item = Gtk.MenuItem(label=raven_tray.account_text(acc))
+            item.set_submenu(sub)
             menu.append(item)
         menu.append(Gtk.SeparatorMenuItem())
-        login_item = Gtk.MenuItem(label='Log in to all')
-        login_item.connect('activate', lambda *_: self.login_all())
-        menu.append(login_item)
-        reload_item = Gtk.MenuItem(label='Reload all')
-        reload_item.connect('activate', lambda *_: [a.view.reload() for a in self.accounts if a.loaded])
-        menu.append(reload_item)
         mute = Gtk.CheckMenuItem(label='Mute sound')
         mute.set_active(bool(self.settings.get('muted')))
         mute.connect('toggled', lambda i: self.set_muted(i.get_active()))
         menu.append(mute)
-        test = Gtk.MenuItem(label='Test notification')
-        test.connect('activate', lambda *_: self.notify(None, 'Test from Raven', 'This is how new mail looks'))
-        menu.append(test)
-        quar = Gtk.MenuItem(label='Open quarantine folder')
-        quar.connect('activate', lambda *_: self.open_quarantine())
-        menu.append(quar)
-        reload_item = Gtk.MenuItem(label='Reload all pages')
-        reload_item.connect('activate', lambda *_: self.reload_pages())
-        menu.append(reload_item)
-        restart = Gtk.MenuItem(label='Restart Raven')
-        restart.connect('activate', lambda *_: self.restart())
-        menu.append(restart)
-        quit_item = Gtk.MenuItem(label='Quit')
-        quit_item.connect('activate', lambda *_: self.quit())
-        menu.append(quit_item)
+        for words, action in self.tray_actions():
+            add(menu, words, action)
         menu.show_all()
         self.indicator.set_menu(menu)
         self.indicator.set_secondary_activate_target(show)
@@ -852,6 +887,9 @@ class Raven(Gtk.Application):
         if account is not None:
             self.close_setup()
             self.notebook.set_current_page(self.notebook.page_num(account.page))
+        if self.current is not None:
+            self.current.wake()  # it may have been snoozed while the window was hidden
+            self.sync_mode_buttons()
         self.window.show()
         self.window.present()
 
@@ -870,12 +908,24 @@ class Raven(Gtk.Application):
         if button.get_active() and not self.syncing_mode and self.current is not None:
             self.current.show_mode(mode)
 
+    def navigate(self, forward):
+        view = self.current and self.current.shown_view
+        if view:
+            view.go_forward() if forward else view.go_back()
+
+    def sync_nav(self):
+        view = self.current and self.current.shown_view
+        back, forward = self.nav_btns
+        back.set_sensitive(bool(view) and view.can_go_back())
+        forward.set_sensitive(bool(view) and view.can_go_forward())
+
     def sync_mode_buttons(self):
         if self.current is None:
             return
         self.syncing_mode = True
         self.mode_btns[self.current.mode].set_active(True)
         self.syncing_mode = False
+        self.sync_nav()
 
     def toggle_awake(self, account, awake):
         account.info['awake'] = awake
@@ -886,8 +936,20 @@ class Raven(Gtk.Application):
             account.schedule_sleep()
         self.persist()
 
+    def snooze(self, account):
+        """Put an account to sleep now. One being read sleeps after it is left."""
+        account.info['awake'] = False
+        account.refresh_label()
+        if account is not self.current or not self.window.is_visible():
+            if account.sleep_timer:
+                GLib.source_remove(account.sleep_timer)
+            account.sleep()
+        self.persist()
+
     def on_close(self, *_):
         self.window.hide()  # close to tray
+        if self.current is not None:
+            self.current.schedule_sleep()  # only if it is a sleeping account
         return True
 
     # Per-account options (from ⋯ or right-clicking an account in a service menu).
@@ -1088,14 +1150,14 @@ class Raven(Gtk.Application):
         account.context.get_website_data_manager().clear(
             WebKit2.WebsiteDataTypes.ALL, 0, None, done)
 
-    def fill_login(self, anchor, pick=False):
+    def fill_login(self, anchor, pick=False, chosen=None):
         if self.setup is not None:
             return
         page = self.notebook.get_current_page()
         widget = self.notebook.get_nth_page(page)
         account = next((a for a in self.accounts if a.page is widget), None)
         if account is not None:
-            raven_fill.fill(self, account, anchor, pick=pick)
+            raven_fill.fill(self, account, anchor, pick=pick, chosen=chosen)
 
     def login_all(self):
         if self.login_run is not None:
@@ -1105,7 +1167,7 @@ class Raven(Gtk.Application):
             self.open_setup()
             return
         self.login_run = raven_loginall.LoginAll(self, DATA / 'accounts')
-        self.login_all_btn.set_tooltip_text('Logging in… click to stop')
+        self.login_all_btn.set_tooltip_text('Signing in… click to stop')
         self.login_run.start()
 
     def login_all_status(self, text):
