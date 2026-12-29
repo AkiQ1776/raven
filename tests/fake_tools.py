@@ -99,10 +99,26 @@ def bw_item(row):
 def bw(args, mode):
     env = os.environ
     status = state().get('bw_status', 'locked')
+    if env.get('BITWARDENCLI_APPDATA_DIR') and not state().get('bw_own_in'):
+        status = 'unauthenticated'  # a sign-in folder nobody has used yet
     if mode == 'signed_out':
         status = 'unauthenticated'
     if args == ['status']:
-        out({'serverUrl': None, 'lastSync': None, 'status': status})
+        if 'down' in state().get('bw_server', ''):
+            print('Unable to fetch ServerConfig from it FetchError', file=sys.stderr)
+        out({'serverUrl': state().get('bw_server'), 'lastSync': None, 'status': status,
+             **({} if status == 'unauthenticated' else {'userEmail': 'ann@example.com'})})
+        return
+    if args[:2] == ['config', 'server']:
+        assert status == 'unauthenticated'
+        save(bw_server=args[2])
+        return
+    if args == ['logout'] and status != 'unauthenticated':
+        save(bw_own_in=False)
+        return
+    if args == ['login']:
+        save(bw_own_in=True)
+        out('export BW_SESSION="' + SESSION + '"')
         return
     if status == 'unauthenticated':
         fail('You are not logged in.')
@@ -119,6 +135,8 @@ def bw(args, mode):
     assert env.get('BW_NOINTERACTION') == 'true'
     if env.get('BW_SESSION') != SESSION or mode == 'locked':
         fail('Vault is locked.')
+    if args == ['sync']:
+        return
     if args == ['list', 'items']:
         out([bw_item(r) for r in LOGINS] + [{'id': 'note', 'type': 2, 'name': 'note'}])
         return
@@ -152,6 +170,17 @@ def rbw(args, mode):
 
 
 def pass_cli(args, mode):
+    if args == ['login']:
+        if os.environ.get('PROTON_PASS_LINUX_KEYRING') == state().get('no_keyring', 'none'):
+            fail('Error accessing credential: NoStorageAccess')
+        print('Please open the following URL in your browser to complete authentication:\n\n'
+              'https://account.proton.me/desktop/login?app=pass#SIGNINKEY\n', flush=True)
+        if mode == 'extra':
+            fail('Enter Pass extra password: not a terminal')
+        if mode == 'waiting':
+            time.sleep(30)
+        save(**{'pass-cli': 'ok'})
+        return
     if mode == 'signed_out':
         fail('Error: This operation requires an authenticated client')
     if mode == 'locked':

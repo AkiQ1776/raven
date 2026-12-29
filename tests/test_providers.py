@@ -7,6 +7,7 @@ PATH and HOME point only at throwaway folders, so installed password managers ar
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -204,7 +205,7 @@ class Unlocking(Base):
             env = call['env']
             unlocking = call['args'][0] == 'unlock'
             self.assertEqual(fake.MASTER in env.values(), unlocking, call['args'])
-            reading = call['tool'] == 'bw' and call['args'][0] in ('list', 'get')
+            reading = call['tool'] == 'bw' and call['args'][0] in ('list', 'get', 'sync')
             self.assertEqual(fake.SESSION in env.values(), reading, call['args'])
         self.assertNotIn(fake.SESSION, os.environ.values())
         self.assertNotIn(fake.MASTER, os.environ.values())
@@ -269,7 +270,91 @@ class Unlocking(Base):
         self.assertEqual(self.locks(), 1)
 
 
+class SigningIn(Base):
+    def test_server_addresses(self):
+        for typed, clean in (('vault.example.com', 'https://vault.example.com'),
+                             (' https://Vault.example.com/ ', 'https://vault.example.com'),
+                             ('https://home.example:8443/bw/', 'https://home.example:8443/bw')):
+            self.assertEqual(P.clean_server(typed), clean)
+        for bad in ('', 'http://vault.example.com', '--help', 'https://', 'https://u:p@a.example',
+                    'https://a.example/?q=1', 'https://a.example/#x', 'https://a b.example',
+                    'https://a.example:port', 'file:///etc/passwd'):
+            self.assertIsNone(P.clean_server(bad), bad)
+
+    def test_own_bitwarden_server_leaves_the_terminal_sign_in_alone(self):
+        bw = P.ALL['bw']
+        bw.own_dir = str(self.bin / 'own')
+        value, problem = wait(lambda cb: bw.use_server('https://vault.example.com', cb))
+        self.assertIsNone(problem)
+        account, _ = wait(bw.account)
+        self.assertEqual(account, {'signed_in': False, 'email': '',
+                                   'server': 'https://vault.example.com'})
+        self.assertEqual(self.list_kind(), 'signed_out')
+        for call in self.calls():
+            self.assertEqual(call['env']['BITWARDENCLI_APPDATA_DIR'], bw.own_dir)
+        _, problem = wait(lambda cb: bw.use_server('https://down.example.com', cb))
+        self.assertIn('could not reach', problem.text)
+
+    def list_kind(self):
+        problem = wait(lambda cb: P.ALL['bw'].list_logins(PROTON, cb))[1]
+        return problem and problem.kind
+
+    def test_terminal_login_hides_the_session_key(self):
+        bw = P.ALL['bw']
+        bw.own_dir = str(self.bin / 'own')
+        result = self.bin / 'result'
+        ran = subprocess.run(bw.terminal_login(str(result)), stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True,
+                             env={**os.environ, 'PATH': f'{self.bin}:/usr/bin:/bin'})
+        self.assertEqual(result.read_text().strip(), '0', ran.stderr)
+        self.assertNotIn(fake.SESSION, ran.stdout + ran.stderr)
+        self.assertIsNone(self.list_kind())
+
+    def web_login(self, stop=False):
+        manager, urls = P.ProtonPass(), []
+        manager.own_dir = str(self.bin / 'own')
+        problem = wait(lambda cb: manager.web_login(urls.append, cb))[0]
+        return manager, urls, problem
+
+    def test_proton_pass_browser_login(self):
+        self.mode(**{'pass-cli': 'signed_out'})
+        manager, urls, problem = self.web_login()
+        self.assertIsNone(problem)
+        self.assertEqual(urls, ['https://account.proton.me/desktop/login?app=pass#SIGNINKEY'])
+        self.assertEqual(manager.keyring, 'dbus')
+
+    def test_proton_pass_without_a_desktop_keyring(self):
+        self.mode(no_keyring='dbus')
+        manager, urls, problem = self.web_login()
+        self.assertIsNone(problem)
+        self.assertEqual((manager.keyring, len(urls)), ('kernel', 1))
+
+    def test_proton_pass_extra_password_and_stopping(self):
+        self.mode(**{'pass-cli': 'extra'})
+        self.assertEqual(self.web_login()[2].kind, 'extra_password')
+        self.mode(**{'pass-cli': 'waiting'})
+        manager, urls, ended = P.ProtonPass(), [], []
+        stop = manager.web_login(urls.append, ended.append)
+        for _ in range(100):
+            if urls:
+                break
+            spin(0.05)
+        stop()
+        spin(0.3)
+        self.assertEqual((len(urls), ended), (1, []))
+
+
 class Choices(Base):
+    def test_switching_manager_and_back(self):
+        info = {'op_item': 'abc'}
+        P.switch_login(info, 'bw')
+        self.assertIsNone(P.saved_login(info))
+        P.remember_login(info, 'bw', 'b1')
+        P.switch_login(info, 'op')
+        self.assertEqual(P.saved_login(info), ('op', 'abc'))
+        P.switch_login(info, 'bw')
+        self.assertEqual(P.saved_login(info), ('bw', 'b1'))
+
     def test_old_entries_mean_1password(self):
         info = {'op_item': 'abc'}
         self.assertEqual(P.saved_login(info), ('op', 'abc'))

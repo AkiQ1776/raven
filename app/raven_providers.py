@@ -51,6 +51,53 @@ def host_matches(url, hosts):
     return any(host == h or host.endswith('.' + h) for h in hosts)
 
 
+def clean_server(address):
+    """A typed server address as 'https://host[:port][/path]', or None if it is not one."""
+    address = address.strip()
+    if '://' not in address:
+        address = 'https://' + address
+    try:
+        u = urlparse(address)
+        host, port = u.hostname or '', u.port
+    except ValueError:
+        return None
+    if (u.scheme != 'https' or u.username is not None or u.password is not None or u.query
+            or u.fragment or not re.fullmatch(r'[a-z0-9]([a-z0-9.-]*[a-z0-9])?', host)
+            or not re.fullmatch(r'[A-Za-z0-9._~/-]*', u.path)):
+        return None
+    return f"https://{host}{f':{port}' if port else ''}{u.path.rstrip('/')}"
+
+
+# Runs in the terminal window. $1 result file, $2 name, then NAME=value..., the tool and its
+# arguments. The tool's normal output is dropped only for bw, which prints its session key there.
+TERMINAL_SCRIPT = r'''
+result=$1 name=$2; shift 2
+echo "Sign in to $name for Raven"; echo
+if [ "$name" = Bitwarden ]; then env "$@" >/dev/null; else env "$@"; fi
+status=$?
+echo "$status" > "$result"
+if [ "$status" != 0 ]; then echo; echo "Sign-in did not finish. Press Enter to close."; read -r _; fi
+'''
+# How each terminal takes a command to run.
+TERMINALS = (('konsole', '-e'), ('ptyxis', '--'), ('kgx', '--'), ('gnome-terminal', '--'),
+             ('xfce4-terminal', '-x'), ('mate-terminal', '-x'), ('kitty', None), ('foot', None),
+             ('alacritty', '-e'), ('xterm', '-e'), ('x-terminal-emulator', '-e'))
+
+
+def open_terminal(argv):
+    """Run argv in a new terminal window. False if there is no terminal."""
+    for name, flag in TERMINALS:
+        path = shutil.which(name)
+        if path:
+            try:
+                Gio.Subprocess.new([path, *([flag] if flag else []), *argv],
+                                   Gio.SubprocessFlags.NONE)
+                return True
+            except GLib.Error:
+                continue
+    return False
+
+
 def run_process(argv, env, timeout, done):
     """Run a command without blocking; done(exit_status or None on timeout, stdout, stderr)."""
     launcher = Gio.SubprocessLauncher.new(
@@ -96,6 +143,7 @@ class Provider:
     command = ''
     get_it = ''   # where to get the tool
     timeout = 90  # seconds, long enough to answer an unlock prompt
+    own_dir = None  # the tool's sign-in folder, when it was signed in from Raven
 
     def available(self):
         return find_tool(self.command) is not None
@@ -121,6 +169,16 @@ class Provider:
 
     def environment(self):
         return dict(os.environ)
+
+    def own_environment(self):
+        """The variables that point the tool at Raven's own sign-in."""
+        return {}
+
+    def terminal_login(self, result):
+        """Command line that signs in inside a terminal and writes the exit status to a file."""
+        own = [f'{k}={v}' for k, v in self.own_environment().items()]
+        return ['/bin/sh', '-c', TERMINAL_SCRIPT, 'raven', result, self.name, *own,
+                find_tool(self.command) or self.command, 'login']
 
     def classify(self, err):
         """(kind, text) from the tool's error output."""
@@ -238,7 +296,7 @@ class Bitwarden(Provider):
     key, name, command = 'bw', 'Bitwarden', 'bw'
     get_it = 'https://bitwarden.com/help/cli/'
     timeout = 60
-    sign_in_help = 'Run `bw login` in a terminal.'
+    sign_in_help = 'Open ⋮ → Password manager to sign in.'
     unlock_help = 'Try again to enter your master password.'
     PASSWORD_VAR = 'RAVEN_BW_PASSWORD'
 
@@ -256,7 +314,44 @@ class Bitwarden(Provider):
         for var in ('BW_SESSION', 'BW_RAW', 'BW_RESPONSE', 'BW_QUIET', self.PASSWORD_VAR):
             env.pop(var, None)
         env['BW_NOINTERACTION'] = 'true'
+        env.update(self.own_environment())
         return env
+
+    def own_environment(self):
+        return {'BITWARDENCLI_APPDATA_DIR': self.own_dir} if self.own_dir else {}
+
+    # --- signing in ---------------------------------------------------------------------
+
+    def account(self, done):
+        """done({'signed_in', 'email', 'server'}, problem)."""
+        def parse(out):
+            data = json.loads(out)
+            return {'signed_in': data['status'] in ('locked', 'unlocked'),
+                    'email': text(data.get('userEmail')),
+                    'server': text(data.get('serverUrl')) or 'https://bitwarden.com'}
+        self.call(['status'], parse, done)
+
+    def use_server(self, server, done):
+        """Sign out of Raven's own copy and point it at a server; done(None, problem)."""
+        def signed_out(_value, _problem):  # fails when nobody was signed in, which is fine
+            self.forget()
+            self.call(['config', 'server', server], lambda out: None, saved)
+
+        def saved(_value, problem):
+            if problem:
+                done(None, Problem('failed', 'Bitwarden did not accept that address.'))
+                return
+            # `bw` reports an unreachable server on the side and still ends well.
+            run_process([find_tool(self.command), 'status'], self.environment(), self.timeout,
+                        reached)
+
+        def reached(status, _out, err):
+            if status != 0 or 'unable to fetch serverconfig' in err.lower():
+                done(None, Problem('failed', 'Raven could not reach a Bitwarden server at that '
+                                             'address. Check it and your connection.'))
+            else:
+                done(None, None)
+        self.call(['logout'], lambda out: None, signed_out)
 
     def classify(self, err):
         low = err.lower()
@@ -358,6 +453,10 @@ class Bitwarden(Provider):
             if problem is None:
                 self.session, self.ours = key, True
                 self.touch()
+                # Pick up logins changed elsewhere. Offline, the copy from last time still works.
+                self.call(['sync'], lambda out: None, lambda _v, _p: settle(None),
+                          extra_env={'BW_SESSION': key})
+                return
             elif problem.kind == 'failed':
                 problem = Problem('locked', 'Bitwarden did not unlock. Check the master password.')
             settle(problem)
@@ -466,13 +565,81 @@ class ProtonPass(Provider):
     """Proton's `pass-cli`. An item id here is 'share id/item id'."""
     key, name, command = 'pass', 'Proton Pass', 'pass-cli'
     get_it = 'https://github.com/protonpass/pass-cli'
-    sign_in_help = 'Run `pass-cli login` in a terminal.'
+    sign_in_help = 'Open ⋮ → Password manager to sign in.'
     unlock_help = 'Run `pass-cli session unlock` in a terminal.'
 
     def environment(self):
         env = dict(os.environ)
         env['PROTON_PASS_NO_UPDATE_CHECK'] = '1'
+        env.update(self.own_environment())
         return env
+
+    # 'dbus' is the desktop's keyring and lasts; 'kernel' is emptied by a restart.
+    keyring = 'dbus'
+
+    def own_environment(self):
+        if not self.own_dir:
+            return {}
+        return {'PROTON_PASS_SESSION_DIR': self.own_dir, 'PROTON_PASS_LINUX_KEYRING': self.keyring}
+
+    def web_login(self, open_url, done):
+        """Sign in through the browser. done(problem or None). Returns a function that stops it."""
+        path = find_tool(self.command)
+        if path is None:
+            done(Problem('missing', f'Proton Pass is not installed. Get it: {self.get_it}'))
+            return lambda: None
+        launcher = Gio.SubprocessLauncher.new(
+            Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE
+            | Gio.SubprocessFlags.STDERR_MERGE)
+        launcher.set_environ([f'{k}={v}' for k, v in self.environment().items()])
+        try:
+            proc = launcher.spawnv([path, 'login'])
+        except GLib.Error:
+            done(Problem('failed', 'Proton Pass: its tool did not start'))
+            return lambda: None
+        proc.get_stdin_pipe().close(None)
+        lines = Gio.DataInputStream.new(proc.get_stdout_pipe())
+        seen = {'url': False, 'extra': False, 'stopped': False}
+
+        def got_line(stream, res):
+            try:
+                line, _size = stream.read_line_finish_utf8(res)
+            except (GLib.Error, UnicodeError):
+                line = None
+            if line is None:
+                proc.wait_async(None, ended)
+                return
+            if 'extra password' in line.lower():
+                seen['extra'] = True
+            link = re.search(r'https://account\.proton\.me/\S+', line)
+            if link and not seen['url'] and not seen['stopped']:
+                seen['url'] = True
+                open_url(link.group())  # never logged: it carries the sign-in key
+            stream.read_line_async(GLib.PRIORITY_DEFAULT, None, got_line)
+
+        def ended(p, res):
+            p.wait_finish(res)
+            if seen['stopped']:
+                return
+            if p.get_if_exited() and p.get_exit_status() == 0:
+                done(None)
+            elif seen['extra']:
+                done(Problem('extra_password', 'Proton Pass wants your extra password'))
+            elif not seen['url'] and self.keyring == 'dbus':
+                self.keyring = 'kernel'  # no desktop keyring here
+                seen['next'] = self.web_login(open_url, done)
+            else:
+                done(Problem('failed', 'The Proton Pass sign-in did not finish.'))
+
+        def stop():
+            seen['stopped'] = True
+            if 'next' in seen:
+                seen['next']()
+            else:
+                proc.force_exit()
+
+        lines.read_line_async(GLib.PRIORITY_DEFAULT, None, got_line)
+        return stop
 
     def classify(self, err):
         low = err.lower()
@@ -592,6 +759,19 @@ def saved_login(info):
 def remember_login(info, provider_key, item_id):
     info['login'] = {'provider': provider_key, 'id': item_id}
     info.pop('op_item', None)
+
+
+def switch_login(info, key):
+    """Make a tab use another manager, keeping its pick in the old one for switching back."""
+    saved = saved_login(info)
+    if saved is None or saved[0] == key:
+        return
+    others = info.setdefault('other_logins', {})
+    others[saved[0]] = saved[1]
+    info.pop('op_item', None)
+    info.pop('login', None)
+    if others.get(key):
+        remember_login(info, key, others.pop(key))
 
 
 def same_login_key(name):

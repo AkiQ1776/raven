@@ -103,7 +103,7 @@ def fill(app, account, anchor, pick=False):
             _toast('Raven: no login field here')
             return
         if not P.installed():
-            _toast('Raven: no password manager', P.none_installed_text())
+            app.open_setup()
             return
         saved = P.saved_login(account.info)
         if saved and not pick:
@@ -122,6 +122,9 @@ def fill(app, account, anchor, pick=False):
             others = [p for p in P.installed() if p is not manager]
             if problem:
                 _toast(f'{manager.name}: could not list logins', problem.text)
+                if problem.kind == 'signed_out' and manager.key in ('bw', 'pass'):
+                    app.open_setup(manager.key)
+                    return
                 items = []
             else:
                 items = P.newest_per_name(items)
@@ -184,6 +187,8 @@ def fill(app, account, anchor, pick=False):
                     account.info.pop('op_item', None)
                     app.persist()
                 _toast(f'{manager.name}: could not read the login', problem.text)
+                if problem.kind == 'signed_out' and manager.key in ('bw', 'pass'):
+                    app.open_setup(manager.key)
                 return
             data = {'username': login['username']}
             if need == 'password':

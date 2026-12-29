@@ -28,6 +28,7 @@ import raven_providers as providers  # noqa: E402
 from raven_rules import (find_code, free_path, safe_name, stays_inside, unread_from_title,  # noqa: E402
                          unwrap)
 import raven_loginall  # noqa: E402
+import raven_setup  # noqa: E402
 import raven_toast  # noqa: E402
 
 SETTINGS = Path(GLib.get_user_config_dir()) / 'raven' / 'settings.json'
@@ -455,6 +456,11 @@ class Raven(Gtk.Application):
         self.settings = load_settings()
         self.toaster = raven_toast.Toaster(self.settings.get('toast_monitor', ''))
         self.badge_dir = CACHE / 'badges-raven'
+        self.services = SERVICES
+        self.setup = None
+        for key in ('bw', 'pass'):
+            if self.settings.get(key + '_own'):
+                self.own_login(key)
         bitwarden = providers.ALL['bw']
         bitwarden.ask_password = lambda done: raven_fill.master_password_dialog(self.window, done)
         try:
@@ -542,7 +548,11 @@ class Raven(Gtk.Application):
         quit_action.connect('activate', lambda *_: self.quit())
         self.add_action(quit_action)
         self.set_accels_for_action('app.quit', ['<Control>q'])
-        self.window.add(self.notebook)
+        self.stack = Gtk.Stack()  # the mail pages, or the password manager page over them
+        self.stack.add_named(self.notebook, 'mail')
+        self.window.add(self.stack)
+        self.header_tools = [*self.service_btns.values(), modes, key_btn, login_all_btn,
+                             add_btn, more_btn]
 
         for info in load_accounts():
             self.add_tab(Account(self, info))
@@ -555,8 +565,13 @@ class Raven(Gtk.Application):
         self.indicator.set_title('Raven')
         self.build_tray_menu()
         self.window.show_all()
+        if not (self.settings.get('setup_done') or self.settings.get('password_manager')
+                or any(providers.saved_login(a.info) for a in self.accounts)):
+            self.open_setup()
 
     def do_shutdown(self):
+        if self.setup is not None:
+            self.setup.leave()
         if self.window is not None:
             self.window.hide()
         for manager in providers.ALL.values():
@@ -581,6 +596,56 @@ class Raven(Gtk.Application):
         self.settings['password_manager'] = key
         save_settings(self.settings)
         self.name_password_manager()
+
+    # --- the password manager page ---
+
+    def open_setup(self, choice=None):
+        if self.setup is None:
+            self.setup = raven_setup.SetupPage(self)
+            self.stack.add_named(self.setup, 'setup')
+            self.setup.show_all()
+            for tool in self.header_tools:
+                tool.hide()
+            self.header.set_title('Password manager')
+            self.header.set_subtitle(None)
+        self.stack.set_visible_child_name('setup')
+        if choice:
+            self.setup.open(choice)
+
+    def close_setup(self):
+        if self.setup is None:
+            return
+        self.setup.leave()
+        page, self.setup = self.setup, None
+        self.stack.set_visible_child_name('mail')
+        page.destroy()
+        self.settings['setup_done'] = True
+        save_settings(self.settings)
+        for tool in self.header_tools:
+            tool.show()
+        self.refresh_header()
+
+    def own_login(self, key):
+        """Give a manager's tool a sign-in folder of its own, apart from the one in a terminal."""
+        folder = DATA / 'managers' / key
+        private_dir(folder)
+        manager = providers.ALL[key]
+        manager.own_dir = str(folder)
+        if self.window is None:  # starting up: only read what was saved
+            if key == 'pass':
+                manager.keyring = self.settings.get('pass_keyring', manager.keyring)
+            return
+        if key == 'pass':
+            self.settings['pass_keyring'] = manager.keyring
+        self.settings[key + '_own'] = True
+        save_settings(self.settings)
+
+    def use_manager(self, key):
+        """Fill every tab from this manager from now on."""
+        for account in self.accounts:
+            providers.switch_login(account.info, key)
+        self.persist()
+        self.set_password_manager(key)
 
     def do_activate(self):
         # Autostart sets RAVEN_HIDDEN=1: the first launch stays in the tray (window built,
@@ -608,6 +673,8 @@ class Raven(Gtk.Application):
                 ctx.add_class('suggested-action')
             else:
                 ctx.remove_class('suggested-action')
+        if self.setup is not None:
+            return
         if self.current is not None:
             self.header.set_title(self.current.info['label'])
             self.header.set_subtitle(SERVICES[self.current.info['service']]['name'])
@@ -783,8 +850,9 @@ class Raven(Gtk.Application):
 
     def show_window(self, account=None):
         if account is not None:
+            self.close_setup()
             self.notebook.set_current_page(self.notebook.page_num(account.page))
-        self.window.show_all()
+        self.window.show()
         self.window.present()
 
     def on_switch(self, _nb, widget, _num):
@@ -833,20 +901,10 @@ class Raven(Gtk.Application):
         pick.connect('activate', lambda *_: (self.show_window(account),
                                              self.fill_login(self.key_btn, pick=True)))
         menu.append(pick)
-        if several:
-            current = providers.default(self.settings)
-            managers = Gtk.MenuItem(label=f'Password manager: {current.name}')
-            sub = Gtk.Menu()
-            group = None
-            for manager in providers.installed():
-                mi = Gtk.RadioMenuItem.new_with_label_from_widget(group, manager.name)
-                group = group or mi
-                mi.set_active(manager is current)
-                mi.connect('toggled', lambda i, k=manager.key: i.get_active()
-                           and self.set_password_manager(k))
-                sub.append(mi)
-            managers.set_submenu(sub)
-            menu.append(managers)
+        current = providers.default(self.settings)
+        managers = Gtk.MenuItem(label=f"Password manager: {current.name if current else 'none'}…")
+        managers.connect('activate', lambda *_: self.open_setup())
+        menu.append(managers)
         same = [a for a in self.accounts if a.info['service'] == account.info['service']]
         pos = same.index(account)
         for text, target in (('⇈ Move to top', 0), ('↑ Move up', pos - 1),
@@ -1031,6 +1089,8 @@ class Raven(Gtk.Application):
             WebKit2.WebsiteDataTypes.ALL, 0, None, done)
 
     def fill_login(self, anchor, pick=False):
+        if self.setup is not None:
+            return
         page = self.notebook.get_current_page()
         widget = self.notebook.get_nth_page(page)
         account = next((a for a in self.accounts if a.page is widget), None)
@@ -1042,7 +1102,7 @@ class Raven(Gtk.Application):
             self.login_run.cancel()  # second click stops it
             return
         if not providers.installed():
-            raven_fill._toast('Raven: no password manager', providers.none_installed_text())
+            self.open_setup()
             return
         self.login_run = raven_loginall.LoginAll(self, DATA / 'accounts')
         self.login_all_btn.set_tooltip_text('Logging in… click to stop')

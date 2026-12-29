@@ -54,8 +54,11 @@ or `https://accounts.google.com`). Logins without a matching address are not sho
 **Bitwarden**, with the official `bw`
 
 1. Get the tool: [Bitwarden CLI](https://bitwarden.com/help/cli/).
-2. In a terminal, run `bw login` once. Run `bw sync` after you change logins elsewhere.
+2. In Raven, pick **Bitwarden**, or **Bitwarden on my own server** for a self-hosted Bitwarden or
+   Vaultwarden (https only). A terminal window opens for the sign-in.
 3. Press the key button. Raven asks for your master password in its own box.
+
+This sign-in is Raven's own, apart from any `bw login` you did in a terminal.
 
 Raven gives the password to `bw` through an environment variable of that one command, and keeps
 the session key in memory only. It locks `bw` after 15 idle minutes and when you quit.
@@ -74,7 +77,7 @@ Raven never sees your master password. `rbw`'s own settings decide when it locks
 **Proton Pass**
 
 1. Get the tool: [Proton Pass CLI](https://github.com/protonpass/pass-cli).
-2. In a terminal, run `pass-cli login`.
+2. In Raven, pick **Proton Pass** and sign in in your browser.
 3. Press the key button.
 
 Raven does not ask for any Proton password. If you set a session lock, run
@@ -82,8 +85,8 @@ Raven does not ask for any Proton password. If you set a session lock, run
 of logins in your vaults, passwords included; it drops the passwords at once. Proton counts
 those logins as read. Logins shared with you one at a time, outside a vault, are not found.
 
-**More than one?** Right-click the key button to pick a login from any of them. Choose the
-default under **⋮ → Password manager**. It is saved in `~/.config/raven/settings.json` as
+**More than one?** Right-click the key button to pick a login from any of them. Raven asks
+which one to use when it first starts; change it under **⋮ → Password manager**. It is saved in `~/.config/raven/settings.json` as
 `password_manager` (`op`, `bw`, `rbw` or `pass`). `bw_lock_minutes` sets the idle time for `bw`.
 
 ## Use
