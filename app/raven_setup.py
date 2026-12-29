@@ -16,13 +16,16 @@ import raven_providers as P
 # (id, provider, title, what it says underneath)
 CHOICES = (
     ('op', 'op', '1Password', 'Uses the 1Password app on this computer'),
-    ('pass', 'pass', 'Proton Pass', 'Paid Proton Pass plans only. Sign in once in your browser'),
+    ('pass', 'pass', 'Proton Pass', '⚠ Paying Proton customers only. Sign in once in your browser'),
     ('bw', 'bw', 'Bitwarden', 'A normal account at bitwarden.com or bitwarden.eu'),
     ('bw_own', 'bw', 'Bitwarden on my own server',
      'Self-hosted Bitwarden or Vaultwarden, at your own web address'),
 )
 CLOUD = (('https://vault.bitwarden.com', 'bitwarden.com (most accounts)'),
          ('https://vault.bitwarden.eu', 'bitwarden.eu (accounts made in the EU)'))
+
+FREE_PLAN = ('On a free plan you can still sign in to Proton Pass in its own apps, and copy your '
+             'passwords from there.')
 
 
 class SetupPage(Gtk.ScrolledWindow):
@@ -255,7 +258,7 @@ class SetupPage(Gtk.ScrolledWindow):
 
     def proton(self):
         self.page('Sign in to Proton Pass',
-                  'This needs a paid Proton Pass plan: Proton does not allow it on Proton Free.',
+                  '⚠ For paying Proton customers only. ' + FREE_PLAN,
                   'Your browser opens on Proton\'s sign-in page. Sign in there, then come back '
                   'here. Raven never sees that password.')
         self.buttons(('Open my browser', self.proton_sign_in), ('Back', self.start))
@@ -274,12 +277,10 @@ class SetupPage(Gtk.ScrolledWindow):
             if problem is None:
                 self.connect_to(manager)
             elif problem.kind == 'plan':
-                self.page('Your Proton plan does not include this', 'You signed in fine, but '
-                          'Proton only lets other apps like Raven read Proton Pass on a paid '
-                          'plan, such as Pass Plus. Proton signed Raven out again.',
-                          'You can still copy a password from the Proton Pass app and paste it '
-                          'into the sign-in page, or pick another password manager.')
-                self.buttons(('Choose another', self.start),
+                self.page('This is for paying Proton customers only', 'You signed in fine, but '
+                          'your Proton plan does not let Raven read Proton Pass. Proton signed '
+                          'Raven out again.', FREE_PLAN)
+                self.buttons(('I understand', self.start),
                              ('Try another Proton account', self.proton_sign_in))
             elif problem.kind == 'extra_password':
                 self.page('Your Proton Pass has an extra password', 'Raven opens a terminal '
