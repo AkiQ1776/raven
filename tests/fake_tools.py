@@ -177,11 +177,14 @@ def pass_cli(args, mode):
               'https://account.proton.me/desktop/login?app=pass#SIGNINKEY\n', flush=True)
         if mode == 'extra':
             fail('Enter Pass extra password: not a terminal')
+        if mode == 'free_plan':
+            print('CLI access is not included in your current plan', file=sys.stderr)
+            sys.exit(state().get('free_plan_exit', 1))
         if mode == 'waiting':
             time.sleep(30)
         save(**{'pass-cli': 'ok'})
         return
-    if mode == 'signed_out':
+    if mode in ('signed_out', 'free_plan'):
         fail('Error: This operation requires an authenticated client')
     if mode == 'locked':
         fail('Session is locked. Please unlock your session and try again.\n'

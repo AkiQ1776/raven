@@ -329,6 +329,11 @@ class SigningIn(Base):
         self.assertIsNone(problem)
         self.assertEqual((manager.keyring, len(urls)), ('kernel', 1))
 
+    def test_proton_pass_on_a_free_plan_says_so(self):
+        for status in (0, 1):  # signed in, then signed out again by the tool
+            self.mode(**{'pass-cli': 'free_plan', 'free_plan_exit': status})
+            self.assertEqual(self.web_login()[2].kind, 'plan')
+
     def test_proton_pass_extra_password_and_stopping(self):
         self.mode(**{'pass-cli': 'extra'})
         self.assertEqual(self.web_login()[2].kind, 'extra_password')

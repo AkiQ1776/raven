@@ -609,6 +609,8 @@ class ProtonPass(Provider):
             if line is None:
                 proc.wait_async(None, ended)
                 return
+            if 'not included in your current plan' in line.lower():
+                seen['plan'] = True
             if 'extra password' in line.lower():
                 seen['extra'] = True
             link = re.search(r'https://account\.proton\.me/\S+', line)
@@ -621,7 +623,10 @@ class ProtonPass(Provider):
             p.wait_finish(res)
             if seen['stopped']:
                 return
-            if p.get_if_exited() and p.get_exit_status() == 0:
+            if 'plan' in seen:  # Proton approved the sign-in, then its tool signed out again
+                done(Problem('plan', 'This Proton account is on a plan without the Proton Pass '
+                                     'command-line tool.'))
+            elif p.get_if_exited() and p.get_exit_status() == 0:
                 done(None)
             elif seen['extra']:
                 done(Problem('extra_password', 'Proton Pass wants your extra password'))

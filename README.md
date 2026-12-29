@@ -76,7 +76,8 @@ Raven never sees your master password. `rbw`'s own settings decide when it locks
 
 **Proton Pass**
 
-1. Get the tool: [Proton Pass CLI](https://github.com/protonpass/pass-cli).
+1. You need a paid Proton Pass plan; Proton does not allow its CLI on Proton Free.
+   Get the tool: [Proton Pass CLI](https://github.com/protonpass/pass-cli).
 2. In Raven, pick **Proton Pass** and sign in in your browser.
 3. Press the key button.
 
