@@ -9,6 +9,7 @@ they land in a quarantine folder without execute permission.
 """
 import json
 import os
+import signal
 import sys
 import shutil
 import subprocess
@@ -23,6 +24,7 @@ gi.require_version('AyatanaAppIndicator3', '0.1')
 gi.require_version('Notify', '0.7')
 from gi.repository import Gtk, Gdk, GLib, Gio, WebKit2, AyatanaAppIndicator3 as AI, Notify  # noqa: E402
 import raven_fill  # noqa: E402
+import raven_providers as providers  # noqa: E402
 from raven_rules import (find_code, free_path, safe_name, stays_inside, unread_from_title,  # noqa: E402
                          unwrap)
 import raven_loginall  # noqa: E402
@@ -453,6 +455,12 @@ class Raven(Gtk.Application):
         self.settings = load_settings()
         self.toaster = raven_toast.Toaster(self.settings.get('toast_monitor', ''))
         self.badge_dir = CACHE / 'badges-raven'
+        bitwarden = providers.ALL['bw']
+        bitwarden.ask_password = lambda done: raven_fill.master_password_dialog(self.window, done)
+        try:
+            bitwarden.lock_minutes = max(1.0, float(self.settings.get('bw_lock_minutes', 15)))
+        except (TypeError, ValueError):
+            pass
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -504,20 +512,17 @@ class Raven(Gtk.Application):
         add_btn.set_tooltip_text('Add accounts')
         add_btn.connect('clicked', self.add_menu)
         more_btn = Gtk.Button.new_from_icon_name('view-more-symbolic', Gtk.IconSize.BUTTON)
-        more_btn.set_tooltip_text('This account: rename, 1Password login, keep awake, remove')
+        more_btn.set_tooltip_text('This account: rename, saved login, keep awake, remove')
         more_btn.connect('clicked', lambda b: self.current and self.account_menu(
             self.current, lambda m: m.popup_at_widget(
                 b, raven_fill.Gdk_gravity('SOUTH_EAST'), raven_fill.Gdk_gravity('NORTH_EAST'),
                 None)))
 
         key_btn = Gtk.Button.new_from_icon_name('dialog-password-symbolic', Gtk.IconSize.MENU)
-        key_btn.set_tooltip_text('Fill login from 1Password (Ctrl+Shift+L)\n'
-                                 'Right-click: pick a different login for this account')
         key_btn.connect('clicked', lambda b: self.fill_login(b))
         key_btn.connect('button-press-event',
                         lambda b, e: e.button == 3 and (self.fill_login(b, pick=True) or True))
         login_all_btn = Gtk.Button.new_from_icon_name('system-users-symbolic', Gtk.IconSize.BUTTON)
-        login_all_btn.set_tooltip_text('Log in to all accounts from 1Password')
         login_all_btn.connect('clicked', lambda *_: self.login_all())
         self.login_all_btn = login_all_btn
         self.login_run = None
@@ -527,10 +532,12 @@ class Raven(Gtk.Application):
         header.pack_end(key_btn)
         self.window.set_titlebar(header)
         self.key_btn = key_btn
+        self.name_password_manager()
         fill_action = Gio.SimpleAction.new('fill-login', None)
         fill_action.connect('activate', lambda *_: self.fill_login(self.key_btn))
         self.add_action(fill_action)
         self.set_accels_for_action('app.fill-login', ['<Control><Shift>l'])
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: self.quit() or False)
         quit_action = Gio.SimpleAction.new('quit', None)
         quit_action.connect('activate', lambda *_: self.quit())
         self.add_action(quit_action)
@@ -548,6 +555,32 @@ class Raven(Gtk.Application):
         self.indicator.set_title('Raven')
         self.build_tray_menu()
         self.window.show_all()
+
+    def do_shutdown(self):
+        if self.window is not None:
+            self.window.hide()
+        for manager in providers.ALL.values():
+            manager.shutdown()
+        Gtk.Application.do_shutdown(self)
+
+    def manager_name(self):
+        manager = providers.default(self.settings)
+        return manager.name if manager else 'a password manager'
+
+    def name_password_manager(self):
+        name = self.manager_name()
+        if providers.default(self.settings) is None:
+            self.key_btn.set_tooltip_text(providers.none_installed_text())
+        else:
+            self.key_btn.set_tooltip_text(
+                f'Fill login from {name} (Ctrl+Shift+L)\n'
+                'Right-click: pick a different login for this account')
+        self.login_all_btn.set_tooltip_text(f'Log in to all accounts from {name}')
+
+    def set_password_manager(self, key):
+        self.settings['password_manager'] = key
+        save_settings(self.settings)
+        self.name_password_manager()
 
     def do_activate(self):
         # Autostart sets RAVEN_HIDDEN=1: the first launch stays in the tray (window built,
@@ -737,6 +770,8 @@ class Raven(Gtk.Application):
 
     def restart(self):
         # Replace this process with a fresh copy; logins live on disk, so nothing is lost.
+        for manager in providers.ALL.values():
+            manager.shutdown()
         env = dict(os.environ)
         if not self.window.is_visible():
             env['RAVEN_HIDDEN'] = '1'
@@ -792,10 +827,26 @@ class Raven(Gtk.Application):
         menu = Gtk.Menu()
         rename = Gtk.MenuItem(label='Rename…')
         rename.connect('activate', lambda *_: self.rename_dialog(account))
-        pick = Gtk.MenuItem(label='Choose 1Password login…')
+        several = len(providers.installed()) > 1
+        pick = Gtk.MenuItem(label='Choose saved login…' if several
+                            else f'Choose {self.manager_name()} login…')
         pick.connect('activate', lambda *_: (self.show_window(account),
                                              self.fill_login(self.key_btn, pick=True)))
         menu.append(pick)
+        if several:
+            current = providers.default(self.settings)
+            managers = Gtk.MenuItem(label=f'Password manager: {current.name}')
+            sub = Gtk.Menu()
+            group = None
+            for manager in providers.installed():
+                mi = Gtk.RadioMenuItem.new_with_label_from_widget(group, manager.name)
+                group = group or mi
+                mi.set_active(manager is current)
+                mi.connect('toggled', lambda i, k=manager.key: i.get_active()
+                           and self.set_password_manager(k))
+                sub.append(mi)
+            managers.set_submenu(sub)
+            menu.append(managers)
         same = [a for a in self.accounts if a.info['service'] == account.info['service']]
         pos = same.index(account)
         for text, target in (('⇈ Move to top', 0), ('↑ Move up', pos - 1),
@@ -854,18 +905,24 @@ class Raven(Gtk.Application):
             mi.connect('activate', lambda _m, k=key: self.add_account(k))
             menu.append(mi)
         menu.append(Gtk.SeparatorMenuItem())
-        imp = Gtk.MenuItem(label='Add every account saved in 1Password…')
-        imp.connect('activate', lambda *_: self.import_from_1password())
-        menu.append(imp)
+        for manager in providers.installed():
+            imp = Gtk.MenuItem(label=f'Add every account saved in {manager.name}…')
+            imp.connect('activate', lambda _i, m=manager: self.import_accounts(m))
+            menu.append(imp)
+        if not providers.installed():
+            imp = Gtk.MenuItem(label='Add every account saved in a password manager…')
+            imp.connect('activate', lambda *_: raven_fill._toast(
+                'Raven: no password manager', providers.none_installed_text()))
+            menu.append(imp)
         menu.show_all()
         menu.popup_at_widget(button, raven_fill.Gdk_gravity('SOUTH_EAST'),
                              raven_fill.Gdk_gravity('NORTH_EAST'), None)
 
-    def add_account(self, service, label=None, op_item=None, show=True, awake=True):
+    def add_account(self, service, label=None, login=None, show=True, awake=True):
         info = {'id': self.new_id(service), 'service': service,
                 'label': label or SERVICES[service]['name'], 'awake': awake}
-        if op_item:
-            info['op_item'] = op_item
+        if login:
+            providers.remember_login(info, *login)
         acc = Account(self, info)
         self.add_tab(acc)
         self.persist()
@@ -879,8 +936,8 @@ class Raven(Gtk.Application):
         account.refresh_label()
         self.build_tray_menu()
 
-    # One tab per 1Password login for Proton/Gmail that doesn't have a tab yet.
-    def import_from_1password(self):
+    # One tab per saved login for Proton/Gmail that doesn't have a tab yet.
+    def import_accounts(self, manager):
         pending = list(SERVICES)
         found = []
 
@@ -888,26 +945,26 @@ class Raven(Gtk.Application):
             if not pending:
                 return confirm()
             key = pending.pop(0)
-            raven_fill.list_logins(SERVICES[key]['hosts'],
-                                  lambda items, err, k=key: got(k, items, err))
+            manager.list_logins(SERVICES[key]['hosts'],
+                                lambda items, problem, k=key: got(k, items, problem))
 
-        def got(key, items, err):
-            if items is None:
-                raven_fill._toast('1Password: could not list logins', err)
+        def got(key, items, problem):
+            if problem:
+                raven_fill._toast(f'{manager.name}: could not list logins', problem.text)
                 return
-            used = {a.info.get('op_item') for a in self.accounts}
-            names = {raven_fill.same_login_key(a.info['label']) for a in self.accounts
+            used = {providers.saved_login(a.info) for a in self.accounts}
+            names = {providers.same_login_key(a.info['label']) for a in self.accounts
                      if a.info['service'] == key}
-            for i in items:
-                k = raven_fill.same_login_key(raven_fill.item_name(i))
-                if i['id'] not in used and k not in names:
+            for i in providers.newest_per_name(items):
+                k = providers.same_login_key(i['name'])
+                if (manager.key, i['id']) not in used and k not in names:
                     names.add(k)
                     found.append((key, i))
             next_service()
 
         def confirm():
             if not found:
-                raven_fill._toast('Raven: every 1Password login already has a tab')
+                raven_fill._toast(f'Raven: every {manager.name} login already has a tab')
                 return
             counts = {}
             for key, _ in found:
@@ -925,7 +982,7 @@ class Raven(Gtk.Application):
             if resp != Gtk.ResponseType.YES:
                 return
             for key, item in found:
-                self.add_account(key, raven_fill.item_name(item), item['id'], show=False,
+                self.add_account(key, item['name'], (manager.key, item['id']), show=False,
                                  awake=False)
 
         next_service()
@@ -984,6 +1041,9 @@ class Raven(Gtk.Application):
         if self.login_run is not None:
             self.login_run.cancel()  # second click stops it
             return
+        if not providers.installed():
+            raven_fill._toast('Raven: no password manager', providers.none_installed_text())
+            return
         self.login_run = raven_loginall.LoginAll(self, DATA / 'accounts')
         self.login_all_btn.set_tooltip_text('Logging in… click to stop')
         self.login_run.start()
@@ -996,7 +1056,7 @@ class Raven(Gtk.Application):
 
     def login_all_done(self, _run):
         self.login_run = None
-        self.login_all_btn.set_tooltip_text('Log in to all accounts from 1Password')
+        self.name_password_manager()
 
     # Reorder within its service's list; the order is saved and used everywhere.
     def move_account(self, account, target):

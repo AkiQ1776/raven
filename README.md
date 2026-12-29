@@ -7,6 +7,8 @@ from the others.
 Raven is an independent project. It is **not affiliated with or endorsed by Proton or Google**.
 Proton, Proton Mail, Google and Gmail are trademarks of their owners.
 
+> **Early release.** Real sign-in on Proton and Google is untested in this version.
+
 ## What it does
 
 - Many accounts in one window, with a Mail and Calendar switch for each.
@@ -15,7 +17,7 @@ Proton, Proton Mail, Google and Gmail are trademarks of their owners.
 - Attachments are saved to `Downloads/Raven Quarantine`. They are never opened or run for you.
 - Links in emails open in your normal web browser.
 - Camera, microphone and location requests are refused.
-- Optional: fill sign-ins from 1Password.
+- Optional: fill sign-ins from 1Password, Bitwarden or Proton Pass.
 
 ## Install
 
@@ -36,10 +38,53 @@ The installer lists any missing system packages and shows the command it will us
 before it installs anything. Then it adds **Raven** to your app menu. Run it again to update;
 your accounts stay.
 
-### Optional: 1Password
+### Optional: a password manager
 
-Install the 1Password CLI ([instructions](https://www.1password.dev/cli/get-started)). In the
-1Password app, turn on **Settings → Developer → Integrate with 1Password CLI**.
+Raven can fill sign-ins from a password manager's command-line tool. You install it yourself;
+Raven never does. Save each login with its web address (for example `https://account.proton.me`
+or `https://accounts.google.com`). Logins without a matching address are not shown.
+
+**1Password**
+
+1. Get the tool: [1Password CLI](https://www.1password.dev/cli/get-started).
+2. In the 1Password app, sign in and turn on **Settings → Developer → Integrate with 1Password
+   CLI**.
+3. Press the key button. The 1Password app asks you to unlock.
+
+**Bitwarden**, with the official `bw`
+
+1. Get the tool: [Bitwarden CLI](https://bitwarden.com/help/cli/).
+2. In a terminal, run `bw login` once. Run `bw sync` after you change logins elsewhere.
+3. Press the key button. Raven asks for your master password in its own box.
+
+Raven gives the password to `bw` through an environment variable of that one command, and keeps
+the session key in memory only. It locks `bw` after 15 idle minutes and when you quit.
+Unlocking in Raven ends the session key you may have in an open terminal. 2FA codes from `bw`
+need Bitwarden Premium.
+
+**Bitwarden**, with the unofficial [`rbw`](https://github.com/doy/rbw) (1.15.0 or newer)
+
+1. Install `rbw`.
+2. Run `rbw config set email you@example.com`, then `rbw login` (see its README if Bitwarden's
+   server asks you to run `rbw register` first). Run `rbw sync` after you change logins.
+3. Press the key button. `rbw` asks with its own password window (pinentry).
+
+Raven never sees your master password. `rbw`'s own settings decide when it locks.
+
+**Proton Pass**
+
+1. Get the tool: [Proton Pass CLI](https://github.com/protonpass/pass-cli).
+2. In a terminal, run `pass-cli login`.
+3. Press the key button.
+
+Raven does not ask for any Proton password. If you set a session lock, run
+`pass-cli session unlock` in a terminal. To find web addresses, Raven has to read the full list
+of logins in your vaults, passwords included; it drops the passwords at once. Proton counts
+those logins as read. Logins shared with you one at a time, outside a vault, are not found.
+
+**More than one?** Right-click the key button to pick a login from any of them. Choose the
+default under **⋮ → Password manager**. It is saved in `~/.config/raven/settings.json` as
+`password_manager` (`op`, `bw`, `rbw` or `pass`). `bw_lock_minutes` sets the idle time for `bw`.
 
 ## Use
 
@@ -49,9 +94,9 @@ Open Raven from the app menu. Sign in to each account as you would in a browser.
 |---|---|
 | **Proton Mail ▾** / **Gmail ▾** | List that service's accounts. Click to open, drag to reorder, right-click for options. |
 | **Mail** / **Calendar** | Switch the current account between mail and calendar. |
-| Key (Ctrl+Shift+L) | Fill the current sign-in step from 1Password. Right-click to choose another login. |
-| People | Sign in to every signed-out account that has a 1Password login chosen. |
-| **+** | Add an account. |
+| Key (Ctrl+Shift+L) | Fill the current sign-in step from your password manager. Right-click to choose another login. |
+| People | Sign in to every signed-out account that has a saved login chosen. |
+| **+** | Add an account, or one for every login saved in a password manager. |
 | **⋮** | Rename, move, keep awake, remove, quit. |
 
 - Closing the window hides Raven; it keeps running. To stop it, use **⋮ → Quit Raven**
@@ -66,8 +111,9 @@ Open Raven from the app menu. Sign in to each account as you would in a browser.
 
 - **Your sign-ins are stored on this computer, not encrypted by Raven.** Anyone who can read your
   files (including other programs you run) could use them. Use disk encryption and a screen lock.
-- Raven stores no passwords. With 1Password, it reads one when you ask and types it only into the
-  Proton or Google sign-in page. 1Password may then stay unlocked for Raven for a while.
+- Raven stores no passwords. It reads one from your password manager when you ask and types it
+  only into the Proton or Google sign-in page. The manager may then stay unlocked for a while,
+  and other programs you run may be able to use it.
 - Popups show sender, subject and sign-in codes on screen. Raven's own popups ignore
   **Do Not Disturb**. Quit Raven, or remove accounts from "Keep awake", before sharing your screen.
 - A copied code may stay in your clipboard history.
@@ -86,7 +132,10 @@ Open Raven from the app menu. Sign in to each account as you would in a browser.
   work.
 - GNOME shows no tray icon without an add-on. There, and on X11 desktops, popups are normal system
   notifications.
-- Work or school accounts that sign in through a company page cannot be filled from 1Password.
+- Work or school accounts that sign in through a company page cannot be filled.
+- **The Bitwarden and Proton Pass parts are tested with stand-ins only**, not with real accounts
+  or the real tools signed in. 1Password filling in this version is tested with a stand-in too.
+- Raven does not ask again for items marked to need your master password before filling.
 - A damaged account list is set aside as `accounts.json.bad` and Raven starts with a fresh one.
 - English only.
 
@@ -124,7 +173,7 @@ Checked December 2026. Try these too.
 
 Raven is not the first of its kind. What it offers is narrow: a small app (a few Python files using
 the system's WebKitGTK) for only Proton and Gmail, with a sandbox per account, attachment
-quarantine and 1Password filling. It has one maintainer and has had little testing.
+quarantine and filling from a password manager. It has one maintainer and has had little testing.
 
 ## Tests
 

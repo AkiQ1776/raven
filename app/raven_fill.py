@@ -1,17 +1,16 @@
 # SPDX-FileCopyrightText: 2026 AkiQ1776
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""1Password fill for Raven.
+"""Sign-in filling for Raven.
 
-Asks the 1Password CLI (`op`, unlocked through the 1Password desktop app's own prompt)
-for the login matching the current account's service, then fills whatever the page is
-asking for: username, password, or 2FA code. Nothing is stored by Raven except which
-1Password item belongs to which tab.
+Asks a password manager (see raven_providers) for the login matching the current account's
+service, then fills whatever the page is asking for: username, password, or 2FA code. Nothing
+is stored by Raven except which item belongs to which tab.
 """
 import json
-from urllib.parse import urlparse
 
-from gi.repository import Gio, GLib, Gtk, Notify
+from gi.repository import GLib, Gtk, Notify
 
+import raven_providers as P
 from raven_rules import on_service_page
 
 # Reports which field the visible login step wants: otp, password, username or none.
@@ -69,26 +68,6 @@ FILL_JS = r"""
 """
 
 
-def _run(args, done):
-    """Run `op` without blocking the UI; done(ok, stdout, stderr)."""
-    try:
-        proc = Gio.Subprocess.new(['op', *args], Gio.SubprocessFlags.STDOUT_PIPE
-                                  | Gio.SubprocessFlags.STDERR_PIPE)
-    except GLib.Error as e:
-        done(False, '', e.message)
-        return
-
-    def finish(p, res):
-        try:
-            _ok, out, err = p.communicate_utf8_finish(res)
-        except GLib.Error as e:
-            done(False, '', e.message)
-            return
-        done(p.get_exit_status() == 0, out or '', err or '')
-
-    proc.communicate_utf8_async(None, None, finish)
-
-
 def _toast(title, body=''):
     try:
         Notify.Notification.new(title, body, 'dialog-password').show()
@@ -110,42 +89,6 @@ def _js(view, script, done):
     view.evaluate_javascript(script, -1, None, None, None, finish)
 
 
-def _matches(item, hosts):
-    for u in item.get('urls') or []:
-        host = urlparse(u.get('href', '') if '://' in u.get('href', '')
-                        else 'https://' + u.get('href', '')).hostname or ''
-        if any(host == h or host.endswith('.' + h) for h in hosts):
-            return True
-    return False
-
-
-def list_logins(hosts, done):
-    """done(items or None, error) with 1Password logins whose URL matches hosts."""
-    def listed(ok, out, err):
-        if not ok:
-            done(None, err.strip()[:200])
-            return
-        # 1Password can hold several items for one email: keep the most recently updated.
-        newest = {}
-        for i in json.loads(out or '[]'):
-            if not _matches(i, hosts):
-                continue
-            k = same_login_key(item_name(i))
-            if k not in newest or i.get('updated_at', '') > newest[k].get('updated_at', ''):
-                newest[k] = i
-        done(list(newest.values()), '')
-    _run(['item', 'list', '--categories', 'Login', '--format', 'json'], listed)
-
-
-def same_login_key(name):
-    """'User@proton.me' and 'user' count as the same login."""
-    return (name or '').strip().lower().split('@')[0]
-
-
-def item_name(item):
-    return item.get('additional_information') or item.get('title') or '?'
-
-
 def fill(app, account, anchor, pick=False):
     """Entry point for the toolbar button. pick=True always shows the login chooser."""
     view = account.view
@@ -156,85 +99,129 @@ def fill(app, account, anchor, pick=False):
 
     def got_need(need):
         need = need.strip('"')
-        if need == 'none':
-            if pick:
-                choose('none')  # just (re)assign the login for this tab
-                return
+        if need == 'none' and not pick:  # with pick: just (re)assign the login for this tab
             _toast('Raven: no login field here')
             return
-        item_id = account.info.get('op_item')
-        if item_id and not pick:
-            fetch(item_id, need)
-        else:
-            choose(need)
+        if not P.installed():
+            _toast('Raven: no password manager', P.none_installed_text())
+            return
+        saved = P.saved_login(account.info)
+        if saved and not pick:
+            manager = P.ALL[saved[0]]
+            if manager.available():
+                fetch(manager, saved[1], need)
+            else:
+                _toast(f'Raven: {manager.name} is not installed',
+                       "This tab's login is saved there. Right-click the key to pick another.")
+            return
+        first = P.ALL[saved[0]] if saved and P.ALL[saved[0]].available() else None
+        choose(first or P.default(app.settings), need)
 
-    def choose(need):
-        def listed(items, err):
-            if items is None:
-                _toast('1Password: could not list logins', err)
-                return
-            if not items:
-                _toast('1Password: no saved login for ' + account.service['name'])
-                return
+    def choose(manager, need):
+        def listed(items, problem):
+            others = [p for p in P.installed() if p is not manager]
+            if problem:
+                _toast(f'{manager.name}: could not list logins', problem.text)
+                items = []
+            else:
+                items = P.newest_per_name(items)
+                if not items:
+                    _toast(f"{manager.name}: no saved login for {account.service['name']}")
             if len(items) == 1 and not pick:
-                remember(items[0])
-                fetch(items[0]['id'], need)
+                remember(manager, items[0])
+                fetch(manager, items[0]['id'], need)
+                return
+            if not items and not others:
                 return
             # Logins not yet used by another tab come first; used ones say which tab.
-            used = {a.info.get('op_item'): a.info['label'] for a in app.accounts
-                    if a is not account and a.info.get('op_item')}
-            items.sort(key=lambda i: (i['id'] in used, item_name(i).lower()))
+            used = {P.saved_login(a.info): a.info['label'] for a in app.accounts
+                    if a is not account and P.saved_login(a.info)}
+            current = P.saved_login(account.info)
+            items.sort(key=lambda i: ((manager.key, i['id']) in used, i['name'].lower()))
             menu = Gtk.Menu()
             for it in items:
-                text = item_name(it)
-                if it['id'] in used:
-                    text += f"   (in tab {used[it['id']]})"
-                if it['id'] == account.info.get('op_item'):
-                    text = '✓ ' + text
-                mi = Gtk.MenuItem(label=text)
-                mi.connect('activate', lambda _m, i=it: (remember(i), fetch(i['id'], need)))
+                label = it['name'] or '?'
+                if (manager.key, it['id']) in used:
+                    label += f"   (in tab {used[manager.key, it['id']]})"
+                if current == (manager.key, it['id']):
+                    label = '✓ ' + label
+                mi = Gtk.MenuItem(label=label)
+                mi.connect('activate', lambda _m, i=it: (remember(manager, i),
+                                                         fetch(manager, i['id'], need)))
                 menu.append(mi)
+            if others:  # asked only when clicked, so only that manager asks to unlock
+                if items:
+                    menu.append(Gtk.SeparatorMenuItem())
+                for other in others:
+                    mi = Gtk.MenuItem(label=f'Logins in {other.name}…')
+                    mi.connect('activate', lambda _m, o=other: choose(o, need))
+                    menu.append(mi)
             menu.show_all()
+            app.login_menu = menu  # keep a reference while it is open
             menu.popup_at_widget(anchor, Gdk_gravity('SOUTH_WEST'), Gdk_gravity('NORTH_WEST'),
                                  None)
-        list_logins(account.service['hosts'], listed)
+        manager.list_logins(account.service['hosts'], listed)
 
-    def remember(item):
-        account.info['op_item'] = item['id']
+    def remember(manager, item):
+        P.remember_login(account.info, manager.key, item['id'])
         # Tabs still named after the service get the login's address as their name.
-        if account.info['label'] in (account.service['name'], 'Proton', 'Gmail'):
-            app.relabel(account, item_name(item))
+        if account.info['label'] in (account.service['name'], 'Proton', 'Gmail') and item['name']:
+            app.relabel(account, item['name'])
         app.persist()
 
-    def fetch(item_id, need):
+    def fetch(manager, item_id, need):
         if need == 'none':
             return
         if need == 'otp':
-            _run(['item', 'get', item_id, '--otp'],
-                 lambda ok, out, err: inject({'otp': out.strip()}) if ok and out.strip()
-                 else _toast('1Password: no 2FA code saved in this login'))
+            manager.get_code(item_id, lambda code, problem: _toast(problem.text) if problem
+                             else inject({'otp': code}))
             return
 
-        def got(ok, out, err):
-            if not ok:
-                account.info.pop('op_item', None)  # item gone or renamed: ask again next time
-                app.persist()
-                _toast('1Password: could not read the login', err.strip()[:200])
+        def got(login, problem):
+            if problem:
+                if problem.kind == 'no_item':  # gone: ask again next time
+                    account.info.pop('login', None)
+                    account.info.pop('op_item', None)
+                    app.persist()
+                _toast(f'{manager.name}: could not read the login', problem.text)
                 return
-            fields = {f.get('id') or f.get('label'): f.get('value')
-                      for f in json.loads(out or '[]')}
-            data = {'username': fields.get('username')}
+            data = {'username': login['username']}
             if need == 'password':
-                data['password'] = fields.get('password')
+                data['password'] = login['password']
             inject(data)
-        _run(['item', 'get', item_id, '--fields', 'label=username,label=password',
-              '--reveal', '--format', 'json'], got)
+        manager.get_login(item_id, got)
 
     def inject(data):
+        if account.view is not view:  # the tab went to sleep or was removed meanwhile
+            return
         script = fill_script(data, hosts)
         _js(view, script, lambda r: None if 'ok' in r else _toast('Raven: nothing to fill'))
 
     _js(view, DETECT_JS, got_need)
+
+
+def master_password_dialog(window, done):
+    """Masked box for Bitwarden's master password; done(password, or None if cancelled)."""
+    dlg = Gtk.Dialog(title='Unlock Bitwarden', transient_for=window, modal=True)
+    dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Unlock', Gtk.ResponseType.OK)
+    dlg.set_default_response(Gtk.ResponseType.OK)
+    box = dlg.get_content_area()
+    box.set_spacing(8)
+    box.set_border_width(12)
+    box.add(Gtk.Label(label='Bitwarden master password:', xalign=0))
+    entry = Gtk.Entry(visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD,
+                      activates_default=True, width_chars=32)
+    box.add(entry)
+
+    def respond(_d, response):
+        password = entry.get_text() if response == Gtk.ResponseType.OK else None
+        entry.set_text('')
+        dlg.destroy()
+        done(password or None)
+
+    dlg.connect('response', respond)
+    dlg.show_all()
+    dlg.present()
 
 
 def Gdk_gravity(name):

@@ -93,7 +93,19 @@ if ((!skip_deps)); then
     fi
   fi
 fi
-command -v op >/dev/null || echo "Note: the 1Password CLI (op) is not installed. The fill and 'log in to all' buttons need it."
+has_manager=0
+for tool in op bw rbw pass-cli; do
+  if command -v "$tool" >/dev/null || [[ -x "$HOME/.local/bin/$tool" || -x "$HOME/.cargo/bin/$tool" ]]; then
+    has_manager=1
+  fi
+done
+((has_manager)) || cat <<'EOF'
+Note: no password manager tool found. The fill and 'log in to all' buttons need one of:
+  1Password (op):            https://www.1password.dev/cli/get-started
+  Bitwarden (bw or rbw):     https://bitwarden.com/help/cli/  or  https://github.com/doy/rbw
+  Proton Pass (pass-cli):    https://github.com/protonpass/pass-cli
+Raven does not install them.
+EOF
 
 running="^/usr/bin/python3 ($DEST/raven\.py|$HOME/\.local/bin/raven)"
 if pgrep -f "$running" >/dev/null; then

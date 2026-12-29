@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """'Log in to all' for Raven.
 
-Walks every account that has a 1Password login but isn't signed in, one at a time:
+Walks every account that has a saved login chosen but isn't signed in, one at a time:
 opens it, fills and submits each login step (email, password, 2FA code), and moves on.
 Accounts stuck on something a person must do (captcha, phone prompt, wrong password)
 are skipped and listed at the end. Accounts not set to stay awake go back to sleep
@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from gi.repository import GLib, Gtk
 
 import raven_fill as F
+import raven_providers as P
 from raven_rules import on_service_page
 
 POLL_S = 2          # how often to look at the page
@@ -60,46 +61,56 @@ class LoginAll:
     def __init__(self, app, data_root):
         self.app = app
         self.queue = [a for a in app.accounts
-                      if a.info.get('op_item') and not logged_in_on_disk(a, data_root)]
-        self.no_item = [a.info['label'] for a in app.accounts if not a.info.get('op_item')
+                      if P.saved_login(a.info) and not logged_in_on_disk(a, data_root)]
+        self.no_item = [a.info['label'] for a in app.accounts if not P.saved_login(a.info)
                         and not logged_in_on_disk(a, data_root)]
         self.start_account = app.current
         self.ok, self.stuck = [], []
         self.acc = None
         self.timer = 0
+        self.dead = {}  # manager key -> why: after a cancel or sign-out, do not ask again
 
     def start(self):
         if not self.queue:
-            msg = 'Every account with a 1Password login is already signed in.'
+            msg = 'Every account with a saved login is already signed in.'
             if self.no_item:
-                msg += ' No 1Password login picked for: ' + ', '.join(self.no_item)
+                msg += ' No login picked for: ' + ', '.join(self.no_item)
             F._toast('Raven: nothing to log in', msg)
+            self.app.login_all_done(self)
             return
+        names = sorted({P.ALL[P.saved_login(a.info)[0]].name for a in self.queue})
         F._toast('Raven: logging in', f'{len(self.queue)} accounts, one at a time. '
-                 'Watch for the 1Password unlock prompt.')
+                 f"Watch for an unlock prompt from {' and '.join(names)}.")
         self.next()
 
     def next(self):
         prev = self.acc
         if not self.queue:
             return self.finish()
-        self.acc = self.queue.pop(0)
+        self.acc = acc = self.queue.pop(0)
         self.creds = None
         self.last_step, self.repeats, self.waited = None, 0, 0
-        self.app.show_window(self.acc)  # wakes it
+        self.app.show_window(acc)  # wakes it
         if prev is not None and not prev.awake:
             prev.sleep()
-        self.app.login_all_status(f"Logging in {self.acc.info['label']} "
+        self.app.login_all_status(f"Logging in {acc.info['label']} "
                                   f"({len(self.ok) + len(self.stuck) + 1}/"
                                   f"{len(self.ok) + len(self.stuck) + 1 + len(self.queue)})")
-        F._run(['item', 'get', self.acc.info['op_item'], '--fields',
-                'label=username,label=password', '--reveal', '--format', 'json'], self.got_creds)
+        key, self.item_id = P.saved_login(acc.info)
+        self.manager = P.ALL[key]
+        if key in self.dead:
+            return self.give_up(self.dead[key])
+        self.manager.get_login(self.item_id, lambda login, problem:
+                               self.got_creds(acc, login, problem))
 
-    def got_creds(self, ok, out, err):
-        if not ok:
-            return self.give_up('1Password could not read the login')
-        fields = {f.get('id') or f.get('label'): f.get('value') for f in json.loads(out or '[]')}
-        self.creds = {'username': fields.get('username'), 'password': fields.get('password')}
+    def got_creds(self, acc, login, problem):
+        if acc is not self.acc:  # stopped while waiting
+            return
+        if problem:
+            if problem.kind in ('missing', 'signed_out', 'locked', 'cancelled', 'timeout'):
+                self.dead[self.manager.key] = problem.text
+            return self.give_up(problem.text)
+        self.creds = login
         self.timer = GLib.timeout_add_seconds(POLL_S, self.poll)
 
     def poll(self):
@@ -118,6 +129,8 @@ class LoginAll:
         return False
 
     def on_step(self, step):
+        if self.acc is None:
+            return
         step = step.strip('"')
         self.waited += POLL_S
         if step == self.last_step and step != 'none':
@@ -133,9 +146,15 @@ class LoginAll:
             self.timer = GLib.timeout_add_seconds(POLL_S, self.poll)
             return
         if step == 'otp':
-            F._run(['item', 'get', self.acc.info['op_item'], '--otp'],
-                   lambda ok, out, err: self.fill({'otp': out.strip()}) if ok and out.strip()
-                   else self.give_up('asks for a 2FA code, none saved in 1Password'))
+            acc = self.acc
+
+            def got_code(code, problem):
+                if acc is not self.acc:
+                    return
+                if problem:
+                    return self.give_up('asks for a 2FA code. ' + problem.text)
+                self.fill({'otp': code})
+            self.manager.get_code(self.item_id, got_code)
             return
         data = {'username': self.creds['username']}
         if step == 'password':
@@ -143,9 +162,10 @@ class LoginAll:
         self.fill(data)
 
     def fill(self, data):
+        view = self.acc.view
         script = F.fill_script(data, self.acc.service['app_hosts'])
-        F._js(self.acc.view, script, lambda _r: GLib.timeout_add(
-            400, lambda: (F._js(self.acc.view, SUBMIT_JS, lambda _s: None), False)[1]))
+        F._js(view, script, lambda _r: GLib.timeout_add(
+            400, lambda: (F._js(view, SUBMIT_JS, lambda _s: None), False)[1]))
         self.timer = GLib.timeout_add_seconds(POLL_S + 1, self.poll)
 
     def give_up(self, why):
@@ -164,7 +184,7 @@ class LoginAll:
         if self.stuck:
             body += ' Needs you: ' + '; '.join(self.stuck)
         if self.no_item:
-            body += ' No 1Password login picked: ' + ', '.join(self.no_item)
+            body += ' No login picked: ' + ', '.join(self.no_item)
         F._toast('Raven: log in to all finished', body)
         self.app.login_all_done(self)
 
