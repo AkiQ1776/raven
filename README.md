@@ -1,0 +1,146 @@
+# Raven
+
+A small Linux app that keeps several Proton Mail and Gmail accounts in one window.
+Raven shows the normal Proton and Google web pages. Each account has its own sign-in, kept apart
+from the others.
+
+Raven is an independent project. It is **not affiliated with or endorsed by Proton or Google**.
+Proton, Proton Mail, Google and Gmail are trademarks of their owners.
+
+## What it does
+
+- Many accounts in one window, with a Mail and Calendar switch for each.
+- New mail: a popup, a sound, and an unread count on the tray icon.
+- Each account's web page runs in its own sandbox (a locked-down space).
+- Attachments are saved to `Downloads/Raven Quarantine`. They are never opened or run for you.
+- Links in emails open in your normal web browser.
+- Camera, microphone and location requests are refused.
+- Optional: fill sign-ins from 1Password.
+
+## Install
+
+You need Linux with a desktop: Arch, Debian 12 or newer, Ubuntu 24.04 or newer, Fedora, or a
+system based on one of them. It has only been run on an Arch-based system so far.
+
+1. Download Raven and unpack it (or clone it with git).
+2. Open a terminal in the Raven folder.
+3. Run:
+
+```
+./install.sh
+```
+
+To have Raven start (hidden in the tray) when you log in, run `./install.sh --autostart` instead.
+
+The installer lists any missing system packages and shows the command it will use. It asks
+before it installs anything. Then it adds **Raven** to your app menu. Run it again to update;
+your accounts stay.
+
+### Optional: 1Password
+
+Install the 1Password CLI ([instructions](https://www.1password.dev/cli/get-started)). In the
+1Password app, turn on **Settings → Developer → Integrate with 1Password CLI**.
+
+## Use
+
+Open Raven from the app menu. Sign in to each account as you would in a browser.
+
+| Button | What it does |
+|---|---|
+| **Proton Mail ▾** / **Gmail ▾** | List that service's accounts. Click to open, drag to reorder, right-click for options. |
+| **Mail** / **Calendar** | Switch the current account between mail and calendar. |
+| Key (Ctrl+Shift+L) | Fill the current sign-in step from 1Password. Right-click to choose another login. |
+| People | Sign in to every signed-out account that has a 1Password login chosen. |
+| **+** | Add an account. |
+| **⋮** | Rename, move, keep awake, remove, quit. |
+
+- Closing the window hides Raven; it keeps running. To stop it, use **⋮ → Quit Raven**
+  (Ctrl+Q) or the tray icon.
+- **Awake** accounts always run, so they can notify you. Each one uses a few hundred MB of memory.
+  **Sleeping** accounts (💤) load only when you open them.
+- Mute the sound from the tray menu.
+- On KDE and similar Wayland desktops, popups appear at the top-left. On KDE you can pick the
+  screen: put `{"toast_monitor": "DP-1"}` (your screen's name) in `~/.config/raven/settings.json`.
+
+## Privacy and safety: what to know
+
+- **Your sign-ins are stored on this computer, not encrypted by Raven.** Anyone who can read your
+  files (including other programs you run) could use them. Use disk encryption and a screen lock.
+- Raven stores no passwords. With 1Password, it reads one when you ask and types it only into the
+  Proton or Google sign-in page. 1Password may then stay unlocked for Raven for a while.
+- Popups show sender, subject and sign-in codes on screen. Raven's own popups ignore
+  **Do Not Disturb**. Quit Raven, or remove accounts from "Keep awake", before sharing your screen.
+- A copied code may stay in your clipboard history.
+- The sandbox covers each account's web page. It does not protect you from other programs on your
+  computer.
+- Quarantine is only a folder. Raven does not scan files for viruses.
+- Raven relies on your system's WebKitGTK. Keep your system updated.
+
+## Known limits
+
+- Google sometimes blocks sign-in inside apps like this ("This browser or app may not be secure").
+  Raven cannot fix that.
+- Proton and Google can change their pages at any time. Popups, unread counts, sign-in filling and
+  code copying may then stop working until Raven is updated.
+- No video calls, and no sign-in methods that need the camera. Security keys and passkeys may not
+  work.
+- GNOME shows no tray icon without an add-on. There, and on X11 desktops, popups are normal system
+  notifications.
+- Work or school accounts that sign in through a company page cannot be filled from 1Password.
+- A damaged account list is set aside as `accounts.json.bad` and Raven starts with a fresh one.
+- English only.
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `~/.local/share/raven/` | The app, and each account's sign-in (`accounts/`) |
+| `~/.config/raven/` | Account names, order and settings |
+| `~/.cache/raven/` | Temporary files, safe to delete while Raven is closed |
+
+## Uninstall
+
+In the Raven folder:
+
+```
+./uninstall.sh                # removes the app, keeps your sign-ins
+./uninstall.sh --everything   # also deletes sign-ins and settings
+```
+
+This does not sign you out on Proton's or Google's side. To do that, end the session in your
+account's security settings. Downloaded attachments are left in place.
+
+## Similar apps
+
+Checked December 2026. Try these too.
+
+| App | Latest release | Notes |
+|---|---|---|
+| [Ferdium](https://github.com/ferdium/ferdium-app) | 7.2.3, Sep 2026 | Many web services in one app, including both. Far more features. |
+| [ElectronMail](https://github.com/vladimiry/ElectronMail) | 5.3.11, Dec 2026 | Multi-account Proton client with more Proton features. No Gmail. |
+| [Proton Mail desktop](https://proton.me/mail/download) | 1.17.0, Dec 2026 (Linux beta) | Proton's own app. No Gmail. |
+| [Mailspring](https://github.com/Foundry376/Mailspring) | 2.0.3, Dec 2026 | A full mail program. Proton needs Proton Bridge (paid plans). |
+| [Tangram](https://flathub.org/apps/re.sonny.Tangram) | 3.6, Sep 2026 | Web apps in tabs, also built on WebKitGTK. |
+
+Raven is not the first of its kind. What it offers is narrow: a small app (a few Python files using
+the system's WebKitGTK) for only Proton and Gmail, with a sandbox per account, attachment
+quarantine and 1Password filling. It has one maintainer and has had little testing.
+
+## Tests
+
+```
+python3 -m unittest discover -s tests
+```
+
+## License
+
+GPL-3.0-or-later (see `LICENSE`). Copyright 2026 AkiQ1776.
+
+Included from others:
+
+- `app/message-new-email.oga`: from KDE's Ocean sound theme, CC-BY-SA-4.0
+  (`app/message-new-email.oga.license`).
+- `app/raven.png`: based on the "black bird" from Google's Noto Emoji, recoloured, Apache-2.0
+  (`app/raven.png.license`).
+
+License texts for these are in `LICENSES/`.
